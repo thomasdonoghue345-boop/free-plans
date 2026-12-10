@@ -112,6 +112,12 @@ async function supabaseBackend(cfg) {
       else ok(await sb.from('ideas').insert({ ...body, plan_id: id, user_id: cur.id }));
     },
     async deleteIdea(ideaId) { ok(await sb.from('ideas').delete().eq('id', ideaId)); },
+    async deletePlan(id) {
+      need();
+      const rows = ok(await sb.from('plans').delete().eq('id', id).eq('creator', cur.id).select('id'));
+      if (!rows?.length) throw new Error('Only the person who made the plan can delete it');
+    },
+    async leavePlan(id) { need(); ok(await sb.from('members').delete().eq('plan_id', id).eq('user_id', cur.id)); },
     async vote(planId, ideaId, value) {
       need();
       if (value == null) ok(await sb.from('votes').delete().eq('idea_id', ideaId).eq('user_id', cur.id));
@@ -211,6 +217,13 @@ function demoBackend() {
       save();
     },
     async deleteSlot(id, key) { db.custom_slots = db.custom_slots.filter((s) => !(s.plan_id === id && s.key === key)); save(); },
+    async deletePlan(id) {
+      need();
+      db.plans = db.plans.filter((p) => p.id !== id);
+      for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions']) db[t] = db[t].filter((r) => r.plan_id !== id);
+      save();
+    },
+    async leavePlan(id) { need(); db.members = db.members.filter((m) => !(m.plan_id === id && m.user_id === cur.id)); save(); },
     async saveIdea(id, idea) {
       need();
       if (idea.id) Object.assign(db.ideas.find((i) => i.id === idea.id), idea, { updated_at: now() });

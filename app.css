@@ -323,3 +323,5 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .rn summary { cursor: pointer; color: var(--mut); font-size: 15px; padding: 10px 0; text-align: center; list-style: none; }
 .rn summary::-webkit-details-marker { display: none; }
 .rn[open] summary { color: var(--ink); }
+.link.del-plan { color: #ff6b6b; font-size: 14px; margin-top: 18px; opacity: .85; }
+.btn.danger-solid { background: #ff4d4d; color: #fff; box-shadow: none; }

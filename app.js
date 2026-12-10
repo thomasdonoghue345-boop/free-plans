@@ -166,6 +166,9 @@ function route() {
 }
 
 function leavePlan() {
+  clearTimeout(saveTimer);
+  // Unsaved taps belong to the plan being left — save them there, never into the next plan.
+  if (dirty && planId && B) B.saveMe(planId, { slots: { ...mySlots } }).catch(() => {});
   unwatch?.(); unwatch = null; P = null; planId = null; dirty = false; mySlots = {};
   clearInterval(cdTimer); openComments.clear(); hourDay = null; tab = 'when';
 }
@@ -834,7 +837,25 @@ function squadHTML() {
       <form class="cm-form" id="expectForm"><input class="in" name="n" maxlength="20" placeholder="Add someone you’re waiting on" autocomplete="off"><button class="send" aria-label="Add">＋</button></form>
       <p class="muted small">★ = must come. Best times rank around them.</p></div>` : ''}
   </div>
-  <button class="btn ghost" data-act="share">🔗 Share plan link</button>`;
+  <button class="btn ghost" data-act="share">🔗 Share plan link</button>
+  <button class="link del-plan" data-act="removePlan">${isCreator() ? 'Delete this plan' : 'Leave this plan'}</button>`;
+}
+function openRemovePlan() {
+  const del = isCreator(), name = P.plan.name;
+  openSheet(`<div class="center-s"><div class="join-emo">${del ? '🗑️' : '👋'}</div>
+    <h2 class="sheet-h">${del ? 'Delete' : 'Leave'} “${esc(name)}”?</h2>
+    <p class="muted">${del ? 'Gone for everyone: times, ideas, the lot. Can’t undo.' : 'It comes off your plans list. Open the link again to rejoin.'}</p>
+    <button class="btn big danger-solid" data-yes>${del ? 'Delete plan' : 'Leave plan'}</button>
+    <button class="btn ghost" data-act="close">Keep it</button></div>`, (s, close) => {
+    $('[data-yes]', s).onclick = async (ev) => {
+      const b = ev.currentTarget; b.disabled = true;
+      try {
+        const id = planId; dirty = false; clearTimeout(saveTimer);
+        await (del ? B.deletePlan(id) : B.leavePlan(id));
+        close(); go('/'); toast(del ? 'Plan deleted 🗑️' : 'Left the plan 👋');
+      } catch (er) { b.disabled = false; close(); toast(er?.message?.startsWith('Only') ? er.message : 'Didn’t work — try again'); console.error(er); }
+    };
+  });
 }
 function lockedInfo() {
   const L = P.plan.locked;
@@ -1072,6 +1093,7 @@ function bindPlanEvents() {
         await B.updatePlan(planId, { expected: P.plan.expected });
       }
       else if (a === 'lock') openLockConfirm(t.dataset.k, t.dataset.idea);
+      else if (a === 'removePlan') openRemovePlan();
       else if (a === 'unlock') { await B.updatePlan(planId, { locked: null }); await reload(); renderPlan(); }
       else if (a === 'copyMsg') copy(lockedMessage(), 'Message copied 💬');
       else if (a === 'card') openCard();
