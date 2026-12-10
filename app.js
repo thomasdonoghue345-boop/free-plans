@@ -314,15 +314,16 @@ async function fillPlans(animate) {
     const box = $('#myplans');
     if (!box) return;
     const today = londonToday();
-    const mine = plans.filter((p) => p.mine);
-    const others = plans.filter((p) => !p.mine && p.end_date >= today);
+    const up = plans.filter((p) => p.end_date >= today), past = plans.filter((p) => p.end_date < today).slice(0, 8);
+    const tag = { in: '<span class="pr-me st-in">In ✅</span>', out: '<span class="pr-me st-out">Out ❌</span>', waiting: '<span class="pr-me st-go">Your go 👀</span>' };
     const row = (p, i) => `
-      <button class="plan-row ${animate ? '' : 'still'}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
+      <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
         <span class="pr-emo">${esc(p.emoji)}</span>
-        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtDay(p.start_date))} – ${esc(fmtDay(p.end_date))}`} · 👥 ${p.count}${p.mine ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small></span>
-        <span class="pr-go">›</span></button>`;
-    box.innerHTML = (mine.length ? `<h2 class="sec">Your plans</h2>${mine.map(row).join('')}` : '')
-      + (others.length ? `<h2 class="sec">Everyone’s plans</h2>${others.map((p, i) => row(p, i + mine.length)).join('')}` : '');
+        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtDay(p.start_date))} – ${esc(fmtDay(p.end_date))}`}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
+          <small class="pr-count">✅ ${p.yes} in · ⏳ ${p.waiting} waiting${p.no ? ` · ❌ ${p.no} out` : ''}</small></span>
+        ${p.end_date < today ? '' : tag[p.my]}<span class="pr-go">›</span></button>`;
+    box.innerHTML = (up.length ? `<h2 class="sec">Plans</h2>${up.map(row).join('')}` : '')
+      + (past.length ? `<h2 class="sec">Past</h2>${past.map((p, i) => row(p, i + up.length)).join('')}` : '');
   } catch (e) { console.error(e); }
 }
 
@@ -479,11 +480,21 @@ document.addEventListener('focusout', () => setTimeout(flushRender, 60));
 // ---------- plan: maths ----------
 const isCreator = () => P && ME && P.plan.creator === ME.id;
 const me = () => P.members.find((m) => m.user_id === ME.id);
-// Looking at a plan doesn't put you in it; your first tap, vote, idea or comment does.
-async function ensureIn() {
-  if (!P || !ME || me()) return;
-  await B.join(planId);
-  if (!me()) P.members.push({ plan_id: planId, user_id: ME.id, name: ME.name, note: '', done: false, slots: {} });
+// Say you can't make it (everyone sees), or take it back.
+async function setDeclined(v) {
+  const m = me();
+  if (!m) return;
+  const patch = v ? { declined: true, done: false, slots: {} } : { declined: false };
+  try {
+    await B.saveMe(planId, patch);
+    if (v) { mySlots = {}; undoStack.length = 0; dirty = false; clearTimeout(saveTimer); }
+    Object.assign(m, patch);
+    renderPlan(); buzz(8);
+    toast(v ? 'You’re out ❌ (everyone can see)' : 'Back in 👊 Tap when you’re free');
+  } catch (e) {
+    console.error(e);
+    toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t save — try again');
+  }
 }
 const slotsOf = (m) => (m.user_id === ME.id ? mySlots : m.slots || {});
 const memberName = (uid) => P.members.find((m) => m.user_id === uid)?.name || 'Someone';
@@ -494,10 +505,10 @@ function gridKeys() {
 const customKeys = () => P.slots.map((s) => s.key).sort((a, b) => slotStart(a) - slotStart(b));
 function tally(k) {
   const free = [], maybe = [];
-  for (const m of P.members) { const v = slotsOf(m)[k]; if (v === 1) free.push(m); else if (v === 2) maybe.push(m); }
+  for (const m of P.members) { if (m.declined) continue; const v = slotsOf(m)[k]; if (v === 1) free.push(m); else if (v === 2) maybe.push(m); }
   return { free, maybe };
 }
-const heatOf = (t) => (t.free.length + 0.5 * t.maybe.length) / Math.max(1, P.members.length);
+const heatOf = (t) => (t.free.length + 0.5 * t.maybe.length) / Math.max(1, P.members.filter((m) => !m.declined).length);
 function rankSlots() {
   const now = Date.now();
   const must = P.plan.must_come || [];
@@ -521,7 +532,7 @@ function votesFor(ideaId) {
 const rankIdeas = () => P.ideas.map((i) => ({ ...i, v: votesFor(i.id) }))
   .sort((a, b) => b.v.score - a.v.score || a.created_at.localeCompare(b.created_at));
 function waitingOn() {
-  const waiting = P.members.filter((m) => !m.done && m.user_id !== ME.id);
+  const waiting = P.members.filter((m) => !m.done && !m.declined && m.user_id !== ME.id);
   const joined = new Set(P.members.map((m) => m.name.trim().split(/\s+/)[0].toLowerCase()));
   const ghosts = (P.plan.expected || []).filter((n) => !joined.has(n.trim().split(/\s+/)[0].toLowerCase()))
     .map((n) => ({ user_id: 'x' + n, name: n, ghost: true }));
@@ -638,11 +649,13 @@ function whenHTML() {
   const cks = customKeys();
   return `
     <div class="me-row">${av({ user_id: ME.id, name: ME.name })}<input class="in note" id="note" maxlength="60" placeholder="Add a note… (free after 8, can drive)" value="${esc(mine?.note || '')}" enterkeyhint="done"></div>
+    ${mine?.declined ? `<div class="outbar"><span>You said you can’t make it ❌</span><button class="chip" data-act="undecline">I’m back in</button></div>` : ''}
     ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>hold or swipe sideways to paint</span></div>` : ''}
     ${grid}
     <div class="xtra">
       ${cks.length ? `<div class="sec">Suggested times</div><div class="xgrid grid2">${cks.map((k) => cellHTML(k, top, `<span class="xl"><b>${esc(fmtDay(slotInfo(k).date))}</b><small>${esc(fmtTime(slotInfo(k).time))}</small></span>`)).join('')}</div>` : ''}
       <button class="btn ghost" data-act="addSlot">＋ Suggest a time</button>
+      ${!isCreator() && mine && !mine.declined ? '<button class="link del-plan" data-act="decline">Can’t make it ❌</button>' : ''}
     </div>`;
 }
 function dockHTML() {
@@ -745,8 +758,9 @@ async function saveSlots(markDone) {
   clearTimeout(saveTimer);
   const snapshot = { ...mySlots };
   try {
-    await B.saveMe(planId, markDone ? { slots: snapshot, done: true } : { slots: snapshot });
-    const m = me(); if (m) { m.slots = snapshot; if (markDone) m.done = true; }
+    const back = me()?.declined ? { declined: false } : {};
+    await B.saveMe(planId, markDone ? { slots: snapshot, done: true, ...back } : { slots: snapshot, ...back });
+    const m = me(); if (m) { m.slots = snapshot; if (markDone) m.done = true; if ('declined' in back) { m.declined = false; scheduleRender(); } }
     if (!painting && JSON.stringify(snapshot) === JSON.stringify(mySlots)) dirty = false;
     return true;
   } catch (e) { fail(e); return false; }
@@ -838,7 +852,7 @@ function openIdeaForm(idea = null, title = null) {
       const body = { title: t, emoji, place, cost, slot_key: f.slot.value || null };
       if (i.id) body.id = i.id;
       const btn = $('button[type=submit]', f); btn.disabled = true;
-      try { await ensureIn(); await B.saveIdea(planId, body); close(); tab = 'ideas'; await reload(); renderPlan(); toast(i.id ? 'Saved ✓' : 'Idea pitched 💡'); }
+      try { await B.saveIdea(planId, body); close(); tab = 'ideas'; await reload(); renderPlan(); toast(i.id ? 'Saved ✓' : 'Idea pitched 💡'); }
       catch (er) { btn.disabled = false; fail(er); }
     };
   });
@@ -877,23 +891,31 @@ function bestCard({ s, idea }, ix) {
 }
 function waitHTML() {
   const w = waitingOn();
-  if (!w.length) return P.members.length > 1 ? `<div class="wait ok">Everyone’s in ✅</div>` : '';
-  return `<div class="wait"><span>Waiting on <b>${esc(names(w))}</b> 👀</span><button class="chip acc" data-act="nudge">Copy nudge</button></div>`;
+  const out = P.members.filter((m) => m.declined);
+  const outLine = out.length ? `<div class="wait out"><span>Can’t make it: <b>${esc(names(out))}</b> ❌</span></div>` : '';
+  if (!w.length) return (P.members.length > 1 ? `<div class="wait ok">${me() && !me().done && !me().declined ? 'Everyone else has answered ✅' : out.length ? 'Everyone’s answered ✅' : 'Everyone’s in ✅'}</div>` : '') + outLine;
+  return `<div class="wait"><span>Waiting on <b>${esc(names(w))}</b> 👀</span><button class="chip acc" data-act="nudge">Copy nudge</button></div>` + outLine;
 }
 function squadHTML() {
   const must = new Set(P.plan.must_come || []);
-  const rows = [...P.members].sort((a, b) => (b.user_id === P.plan.creator) - (a.user_id === P.plan.creator) || b.done - a.done || a.name.localeCompare(b.name));
+  const nIn = P.members.filter((m) => m.done && !m.declined).length, nOut = P.members.filter((m) => m.declined).length;
+  const rk = (m) => (m.declined ? 2 : m.done ? 0 : 1);
+  const rows = [...P.members].sort((a, b) => (b.user_id === P.plan.creator) - (a.user_id === P.plan.creator) || rk(a) - rk(b) || a.name.localeCompare(b.name));
   const ghosts = (P.plan.expected || []);
-  return `<div class="sec">Squad · ${P.members.length}</div><div class="squad">
-    ${rows.map((m, i) => `<div class="mrow" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : ''}</span>
-      <span class="m-st">${m.done ? '✅' : '⏳'}</span>
+  return `<div class="sec">Squad · ${P.members.length} <span class="sq-c">✅ ${nIn} · ⏳ ${P.members.length - nIn - nOut} · ❌ ${nOut}</span></div><div class="squad">
+    ${rows.map((m, i) => `<div class="mrow ${m.declined ? 'out' : ''}" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : m.declined ? '<small>Can’t make it</small>' : ''}</span>
+      <span class="m-st">${m.declined ? '❌' : m.done ? '✅' : '⏳'}</span>
       ${isCreator() ? `<button class="star ${must.has(m.user_id) ? 'on' : ''}" data-act="star" data-u="${m.user_id}" aria-label="Must come">★</button>` : must.has(m.user_id) ? '<span class="star on">★</span>' : ''}</div>`).join('')}
     ${isCreator() ? `<div class="expect">${ghosts.map((n) => `<span class="tag">${esc(n)} <button data-act="unexpect" data-n="${esc(n)}" aria-label="Remove">✕</button></span>`).join('')}
       <form class="cm-form" id="expectForm"><input class="in" name="n" maxlength="20" placeholder="Add someone you’re waiting on" autocomplete="off"><button class="send" aria-label="Add">＋</button></form>
       <p class="muted small">★ = must come. Best times rank around them.</p></div>` : ''}
   </div>
   <button class="btn ghost" data-act="share">🔗 Share plan link</button>
-  <button class="link del-plan" data-act="removePlan">${isCreator() ? 'Delete this plan' : 'Leave this plan'}</button>`;
+  ${isCreator() ? '<button class="link del-plan" data-act="removePlan">Delete this plan</button>' : declineBtn()}`;
+}
+function declineBtn() {
+  return me()?.declined ? '<button class="link" data-act="undecline">I can make it after all 👊</button>'
+    : '<button class="link del-plan" data-act="decline">Can’t make it ❌</button>';
 }
 function openRemovePlan() {
   const del = isCreator(), name = P.plan.name;
@@ -1113,7 +1135,6 @@ function bindPlanEvents() {
       else if (a === 'newIdea') openIdeaForm();
       else if (a === 'editIdea') openIdeaForm(P.ideas.find((i) => i.id === id));
       else if (a === 'vote') {
-        await ensureIn();
         const v = +t.dataset.v;
         const cur = P.votes.find((x) => x.idea_id === id && x.user_id === ME.id);
         const nv = cur?.value === v ? null : v;
@@ -1125,7 +1146,6 @@ function bindPlanEvents() {
       else if (a === 'cm') { openComments.has(id) ? openComments.delete(id) : openComments.add(id); renderPlan(); if (openComments.has(id)) $(`.cm-form[data-id="${id}"] input`)?.focus(); }
       else if (a === 'rxmenu') { const m = $(`.rxmenu[data-for="${t.dataset.c}"]`); if (m) m.hidden = !m.hidden; }
       else if (a === 'rx') {
-        await ensureIn();
         const c = t.dataset.c, em = t.dataset.e;
         const on = !P.reactions.some((r) => r.comment_id === c && r.user_id === ME.id && r.emoji === em);
         P.reactions = P.reactions.filter((r) => !(r.comment_id === c && r.user_id === ME.id && r.emoji === em));
@@ -1152,6 +1172,8 @@ function bindPlanEvents() {
       else if (a === 'lock') openLockConfirm(t.dataset.k, t.dataset.idea);
       else if (a === 'removePlan') openRemovePlan();
       else if (a === 'undo') undoSlots();
+      else if (a === 'decline') setDeclined(true);
+      else if (a === 'undecline') setDeclined(false);
       else if (a === 'unlock') { await B.updatePlan(planId, { locked: null }); await reload(); renderPlan(); }
       else if (a === 'copyMsg') copy(lockedMessage(), 'Message copied 💬');
       else if (a === 'card') openCard();
@@ -1165,7 +1187,7 @@ function bindPlanEvents() {
       f.body.value = '';
       const tmp = { id: 'tmp' + Date.now(), plan_id: planId, idea_id: f.dataset.id, user_id: ME.id, body, created_at: new Date().toISOString() };
       P.comments.push(tmp); f.body.blur(); renderPlan();
-      try { await ensureIn(); await B.comment(planId, f.dataset.id, body); reload(); } catch (er) { fail(er); }
+      try { await B.comment(planId, f.dataset.id, body); reload(); } catch (er) { fail(er); }
     }
     if (f.id === 'expectForm') {
       e.preventDefault();
@@ -1197,7 +1219,7 @@ function openAddSlot() {
       if (!d || !t) return;
       const key = `c|${d}|${t.slice(0, 5)}`;
       try {
-        await ensureIn(); await B.addSlot(planId, key);
+        await B.addSlot(planId, key);
         mySlots[key] = 1; close(); await saveSlots(false); await reload(); renderPlan(); toast('Time added ✅');
       } catch (er) { fail(er); }
     };

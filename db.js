@@ -9,6 +9,21 @@ export const genId = (n = 8) => {
   return Array.from(r, (x) => a[x % a.length]).join('');
 };
 
+// Everyone with an account is in every plan. A members row only records what they've done
+// (times, note, done, declined); people without one show as "waiting".
+function everyone(planId, profiles, members) {
+  const byId = new Map(members.map((m) => [m.user_id, m]));
+  const out = profiles.map((pr) => ({ plan_id: planId, user_id: pr.id, note: '', done: false, declined: false, slots: {}, ...(byId.get(pr.id) || {}), name: pr.name || 'Someone' }));
+  for (const m of members) if (!profiles.some((pr) => pr.id === m.user_id)) out.push({ declined: false, ...m, name: m.name || 'Someone' });
+  return out;
+}
+function summarize(p, members, people, meId) {
+  const mine = members.find((m) => m.user_id === meId);
+  const yes = members.filter((m) => m.done && !m.declined).length;
+  const no = members.filter((m) => m.declined).length;
+  return { ...p, yes, no, waiting: Math.max(0, people - yes - no), my: mine?.declined ? 'out' : mine?.done ? 'in' : 'waiting' };
+}
+
 export const isDemo = () => new URLSearchParams(location.search).has('demo');
 
 export function configured(cfg) {
@@ -58,13 +73,17 @@ async function supabaseBackend(cfg) {
     },
     async allPlans() {
       need();
-      const rows = ok(await sb.from('plans').select('*, members(user_id)').order('created_at', { ascending: false }).limit(100));
-      return rows.map(({ members, ...p }) => ({ ...p, count: members.length, mine: p.creator === cur.id || members.some((m) => m.user_id === cur.id) }));
+      const sel = (cols) => sb.from('plans').select(`*, members(${cols})`).order('created_at', { ascending: false }).limit(100);
+      let r = await sel('user_id, done, declined');
+      if (r.error && /declined/.test(r.error.message || '')) r = await sel('user_id, done'); // before the database update
+      const rows = ok(r);
+      const { count } = await sb.from('profiles').select('id', { count: 'exact', head: true });
+      return rows.map(({ members, ...p }) => summarize(p, members, count || 0, cur.id));
     },
     watchPlans(cb) {
       const ch = sb.channel('home-' + Math.random().toString(36).slice(2));
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans' }, cb);
-      for (const ev of ['INSERT', 'DELETE']) ch.on('postgres_changes', { event: ev, schema: 'public', table: 'members' }, cb);
+      ch.on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, cb);
       ch.subscribe();
       return () => sb.removeChannel(ch);
     },
@@ -76,15 +95,16 @@ async function supabaseBackend(cfg) {
     async planMeta(id) { return ok(await sb.from('plans').select('*').eq('id', id).maybeSingle()); },
     async load(id) {
       const q = (t, sel = '*') => sb.from(t).select(sel).eq('plan_id', id);
-      const [plan, members, slots, ideas, votes, comments, reactions] = await Promise.all([
+      const [plan, members, slots, ideas, votes, comments, reactions, profiles] = await Promise.all([
         sb.from('plans').select('*').eq('id', id).maybeSingle(),
         q('members', '*, profile:profiles(name)'),
         q('custom_slots'), q('ideas'), q('votes'), q('comments'), q('reactions'),
+        sb.from('profiles').select('id, name'),
       ]).then((rs) => rs.map(ok));
       if (!plan) return null;
       return {
         plan, slots, ideas, votes, comments, reactions,
-        members: members.map(({ profile, ...m }) => ({ ...m, name: profile?.name || 'Someone' })),
+        members: everyone(id, profiles, members.map(({ profile, ...m }) => ({ ...m, name: profile?.name }))),
       };
     },
     watch(id, cb) {
@@ -109,7 +129,9 @@ async function supabaseBackend(cfg) {
     },
     async saveMe(id, patch) {
       need();
-      ok(await sb.from('members').upsert({ plan_id: id, user_id: cur.id, ...patch, updated_at: new Date().toISOString() }, { onConflict: 'plan_id,user_id' }));
+      const r = await sb.from('members').upsert({ plan_id: id, user_id: cur.id, ...patch, updated_at: new Date().toISOString() }, { onConflict: 'plan_id,user_id' });
+      if (r.error && 'declined' in patch && /declined/.test(r.error.message || '')) throw new Error('needs-db-update');
+      ok(r);
     },
     async updatePlan(id, patch) { need(); ok(await sb.from('plans').update(patch).eq('id', id)); },
     async addSlot(id, key) {
@@ -185,10 +207,9 @@ function demoBackend() {
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
     async allPlans() {
       need();
-      return clone(db.plans.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map((p) => {
-        const ms = db.members.filter((m) => m.plan_id === p.id);
-        return { ...p, count: ms.length, mine: p.creator === cur.id || ms.some((m) => m.user_id === cur.id) };
-      }));
+      const people = Object.keys(db.profiles).length;
+      return clone(db.plans.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((p) => summarize(p, db.members.filter((m) => m.plan_id === p.id), people, cur.id)));
     },
     watchPlans(cb) { subs.add(cb); return () => subs.delete(cb); },
     async myPlans() {
@@ -204,7 +225,7 @@ function demoBackend() {
       return {
         plan: clone(plan), slots: f('custom_slots'), ideas: f('ideas'), votes: f('votes'),
         comments: f('comments'), reactions: f('reactions'),
-        members: f('members').map((m) => ({ ...m, name: db.profiles[m.user_id] || 'Someone' })),
+        members: everyone(id, Object.entries(db.profiles).map(([pid, name]) => ({ id: pid, name })), f('members')),
       };
     },
     watch(id, cb) { subs.add(cb); return () => subs.delete(cb); },

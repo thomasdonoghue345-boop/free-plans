@@ -45,10 +45,12 @@ create table if not exists public.members (
   user_id uuid not null references public.profiles(id) on delete cascade,
   note text not null default '' check (char_length(note) <= 60),
   done boolean not null default false,
+  declined boolean not null default false,
   slots jsonb not null default '{}',
   updated_at timestamptz not null default now(),
   primary key (plan_id, user_id)
 );
+alter table public.members add column if not exists declined boolean not null default false;
 
 -- Extra suggested times -------------------------------------------------------
 create table if not exists public.custom_slots (
