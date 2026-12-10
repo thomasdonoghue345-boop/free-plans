@@ -36,7 +36,33 @@ function initials(name) {
   return ((w[0]?.[0] || '?') + (w[1]?.[0] || '')).toUpperCase();
 }
 function hue(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+// Profile photos: small JPEG data URLs, kept by user id.
+const AV = new Map();
+const okPic = (v) => typeof v === 'string' && v.length < 150000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v);
+async function loadAvatars() {
+  try { AV.clear(); (await B.avatars()).forEach((r) => { if (okPic(r.avatar)) AV.set(r.id, r.avatar); }); } catch (e) { console.error(e); }
+}
+function shrinkImage(file, size = 160) {
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const s = Math.min(img.naturalWidth, img.naturalHeight);
+      c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad-image')); };
+    img.src = url;
+  });
+}
+async function savePic(file) {
+  try { const url = await shrinkImage(file); await B.setAvatar(url); AV.set(ME.id, url); toast('Looking good 📸'); }
+  catch (e) { console.error(e); toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t use that photo — try another'); }
+}
+const fmtRange = (a, b) => (a === b ? fmtDay(a) : `${fmtDay(a)} – ${fmtDay(b)}`);
 function av(m, i = 0, size = '') {
+  const pic = AV.get(m.user_id || m.id);
+  if (pic) return `<span class="av ${size} pic" style="--hu:${hue(m.user_id || m.id)};--i:${i};background-image:url(${pic})" title="${esc(m.name)}"></span>`;
   return `<span class="av ${size}" style="--hu:${hue(m.user_id || m.id)};--i:${i}" title="${esc(m.name)}">${esc(initials(m.name))}</span>`;
 }
 function avStack(list, max = 6, size = '') {
@@ -289,14 +315,20 @@ async function renderHome() {
     const a = e.target.closest('[data-act]')?.dataset.act;
     if (a === 'new') renderCreate();
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
-    if (a === 'me') openSheet(`<div class="center-s">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}
+    if (a === 'me') openSheet(`<div class="center-s"><label class="av-pick">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}<span class="av-cam">📷</span><input type="file" accept="image/*" id="avFile" hidden></label>
+      <small class="muted">Tap to ${AV.has(ME.id) ? 'change' : 'add'} your photo</small>
       <h2 class="sheet-h">You’re logged in ✅</h2><p class="muted">${esc(ME.name)}${ME.email ? ` · ${esc(ME.email)}` : ''}</p>
       <button class="btn big" data-act="close">Done</button>
       <details class="rn"><summary>Change your name</summary>
       <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}" aria-label="New name"><button class="btn">Save name</button></form></details>
-      <button class="link" data-out>Log out</button></div>`, (s, close) => {
+      ${AV.has(ME.id) ? '<button class="link" data-rmpic>Remove photo</button>' : ''}
+      <button class="link" data-out>Log out</button>
+      <button class="link del-plan" data-delacc>Delete account</button></div>`, (s, close) => {
+      $('#avFile', s).onchange = async (ev) => { const file = ev.target.files?.[0]; if (!file) return; await savePic(file); close(); renderHome(); };
+      $('[data-rmpic]', s)?.addEventListener('click', async () => { try { await B.setAvatar(null); AV.delete(ME.id); close(); renderHome(); } catch (er) { fail(er); } });
       $('#rn', s).onsubmit = async (ev) => { ev.preventDefault(); const n = ev.target.n.value.trim(); if (!n) return; try { await B.rename(n); ME = B.me(); close(); renderHome(); } catch (er) { fail(er); } };
       $('[data-out]', s).onclick = async () => { await B.signOut(); ME = null; close(); renderHome(); };
+      $('[data-delacc]', s).onclick = () => { close(); setTimeout(openDeleteAccount, 220); };
     });
     const card = e.target.closest('[data-plan]');
     if (card) go(`/p/${card.dataset.plan}`);
@@ -304,7 +336,12 @@ async function renderHome() {
   stopHomeWatch();
   if (!ME) { $('#myplans').innerHTML = `<p class="muted small home-hint">Log in to see everyone’s plans</p>`; return; }
   const tok = homeTok;
-  fillCrew();
+  loadAvatars().finally(() => {
+    if (tok !== homeTok) return;
+    fillCrew();
+    const chip = $('.home-top [data-act="me"]');
+    if (chip && ME) chip.innerHTML = `${av({ user_id: ME.id, name: ME.name }, 0, 'sm')} ${esc(ME.name)}`;
+  });
   await fillPlans(true);
   if (tok !== homeTok || !$('#myplans')) return;
   let t = null;
@@ -321,6 +358,7 @@ async function fillCrew() {
       `<span class="crew-p">${av({ user_id: u.id, name: u.name }, i)}<small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>`;
   } catch (e) { console.error(e); }
 }
+const fewNames = (a) => (a.length <= 4 ? a.join(', ') : `${a.slice(0, 3).join(', ')} +${a.length - 3}`);
 async function fillPlans(animate) {
   try {
     const plans = await B.allPlans();
@@ -332,8 +370,10 @@ async function fillPlans(animate) {
     const row = (p, i) => `
       <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
         <span class="pr-emo">${esc(p.emoji)}</span>
-        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtDay(p.start_date))} – ${esc(fmtDay(p.end_date))}`}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
-          <small class="pr-count">✅ ${p.yes} in · ⏳ ${p.waiting} waiting${p.no ? ` · ❌ ${p.no} out` : ''}</small></span>
+        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtRange(p.start_date, p.end_date))}`}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
+          <small class="pr-count">✅ ${p.yes} in · ⏳ ${p.waiting} waiting${p.no ? ` · ❌ ${p.no} out` : ''}</small>
+          ${p.end_date >= today && p.waitNames.length ? `<small class="pr-wait">Waiting on ${esc(fewNames(p.waitNames))}</small>` : ''}
+          ${p.end_date >= today && p.outNames.length ? `<small class="pr-out">Can’t make it: ${esc(fewNames(p.outNames))}</small>` : ''}</span>
         ${p.end_date < today ? '' : tag[p.my]}<span class="pr-go">›</span></button>`;
     box.innerHTML = (up.length ? `<h2 class="sec">Plans</h2>${up.map(row).join('')}` : '')
       + (past.length ? `<h2 class="sec">Past</h2>${past.map((p, i) => row(p, i + up.length)).join('')}` : '');
@@ -355,11 +395,11 @@ function renderCreate() {
       <div class="emo-row" id="emoRow">${PLAN_EMOJIS.map((e) => `<button type="button" class="emo ${e === st.emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
       <div class="lbl">When</div>
       <div class="seg" id="range">
-        <button type="button" data-d="7">7 days</button><button type="button" data-d="14" class="on">14 days</button><button type="button" data-d="30">30 days</button><button type="button" data-d="x">Pick</button>
+        <button type="button" data-d="one">One day</button><button type="button" data-d="7">7 days</button><button type="button" data-d="14" class="on">14 days</button><button type="button" data-d="30">30 days</button><button type="button" data-d="x">Pick</button>
       </div>
       <div class="dates" id="dates" hidden>
-        <label>From<input class="in" type="date" name="start" value="${st.start}" min="${today}"></label>
-        <label>To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
+        <label><span id="fromTxt">From</span><input class="in" type="date" name="start" value="${st.start}" min="${today}"></label>
+        <label id="toLbl">To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
       </div>
       <div class="range-txt" id="rangeTxt"></div>
       <div class="lbl">Slots</div>
@@ -370,7 +410,7 @@ function renderCreate() {
       <button class="btn big" type="submit">Create plan →</button>
     </form>${footer}</div>`;
   const f = $('#cf');
-  const rangeTxt = () => { $('#rangeTxt').textContent = `${fmtDay(st.start)} → ${fmtDay(st.end)}`; };
+  const rangeTxt = () => { $('#rangeTxt').textContent = st.one ? `Just ${fmtDay(st.start)}` : `${fmtDay(st.start)} → ${fmtDay(st.end)}`; };
   rangeTxt();
   app.onclick = (e) => {
     const t = e.target.closest('button');
@@ -380,8 +420,13 @@ function renderCreate() {
     if (t.dataset.emo) { st.emoji = t.dataset.emo; $('#emoBtn').textContent = st.emoji; $$('#emoRow .emo').forEach((b) => b.classList.toggle('on', b === t)); pop(t); pop($('#emoBtn')); }
     if (t.dataset.d) {
       $$('#range button').forEach((b) => b.classList.toggle('on', b === t));
-      $('#dates').hidden = t.dataset.d !== 'x';
-      if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
+      st.one = t.dataset.d === 'one';
+      $('#dates').hidden = !(st.one || t.dataset.d === 'x');
+      $('#dates').classList.toggle('one', st.one);
+      $('#toLbl').hidden = st.one;
+      $('#fromTxt').textContent = st.one ? 'Which day?' : 'From';
+      if (st.one) { st.end = st.start; f.end.value = st.end; }
+      else if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
       rangeTxt();
     }
     if (t.dataset.s) { st.style = t.dataset.s; $$('#style button').forEach((b) => b.classList.toggle('on', b === t)); }
@@ -389,7 +434,7 @@ function renderCreate() {
   };
   f.start.onchange = f.end.onchange = () => {
     st.start = f.start.value || st.start; st.end = f.end.value || st.end;
-    if (st.end < st.start) st.end = st.start;
+    if (st.one || st.end < st.start) st.end = st.start;
     if (dateRange(st.start, st.end).length >= 62) st.end = addDays(st.start, 60);
     f.end.value = st.end; rangeTxt();
   };
@@ -421,7 +466,7 @@ function renderJoinScreen(meta) {
   app.innerHTML = `<div class="screen join">
     <div class="join-glow"></div>
     <div class="join-hero"><div class="join-emo">${esc(meta.emoji)}</div><h1>${esc(meta.name)}</h1>
-    <p class="muted">${meta.locked ? `🔒 ${esc(meta.locked.when)}` : `${meta.creator_name ? `${esc(meta.creator_name)} · ` : ''}${esc(fmtDay(meta.start_date))} – ${esc(fmtDay(meta.end_date))}`}</p></div>
+    <p class="muted">${meta.locked ? `🔒 ${esc(meta.locked.when)}` : `${meta.creator_name ? `${esc(meta.creator_name)} · ` : ''}${esc(fmtRange(meta.start_date, meta.end_date))}`}</p></div>
     <div class="authbox"></div>${footer}</div>`;
   if (B) bindAuth($('.authbox'), {}, () => openPlan(meta.id));
   else $('.authbox').innerHTML = authFormHTML('signup');
@@ -452,6 +497,7 @@ async function openPlan(id) {
     if (!data) return renderNotFound();
     applyData(data, true);
     renderPlanShell();
+    loadAvatars().then(() => { if (planId === id) scheduleRender(); });
     unwatch?.();
     let t = null;
     const refresh = () => { clearTimeout(t); t = setTimeout(reload, 200); };
@@ -618,6 +664,7 @@ function countdown(t) {
 }
 
 function pinHTML() {
+  if (tab === 'when') return overviewHTML();
   const L = P.plan.locked;
   if (L) return `<button class="pin locked" data-tab="plan"><span class="pin-emo">${esc(L.emoji || P.plan.emoji)}</span><span><b>🔒 ${esc(L.title)}</b><small>${esc(L.when)} · <span data-cd="${L.at}"></span></small></span><span class="pr-go">›</span></button>`;
   if (tab !== 'when') return '';
@@ -625,6 +672,34 @@ function pinHTML() {
   if (!s) return '';
   const idea = rankIdeas()[0];
   return `<button class="pin" data-tab="plan"><span class="pin-emo">${esc(idea?.emoji || '🔥')}</span><span><b>${idea ? esc(idea.title) : 'Best time so far'}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in</small></span>${avStack(s.free, 3, 'sm')}</button>`;
+}
+
+// Streamlined overview above the calendar: best time, who we're waiting on, who's out, top idea, you.
+function overviewHTML() {
+  const L = P.plan.locked;
+  const slots = L ? [] : rankSlots();
+  const ideas = rankIdeas();
+  const w = waitingOn();
+  const out = P.members.filter((m) => m.declined);
+  const rows = [];
+  if (L) {
+    rows.push(`<button class="ov-row ov-best locked" data-tab="plan"><span class="ov-ic">🔒</span><span class="ov-m"><b>${esc(L.title)}</b><small>${esc(L.when)} · <span data-cd="${L.at}"></span></small></span><span class="pr-go">›</span></button>`);
+  } else if (slots[0]) {
+    const s = slots[0], top = ideas[0] && ideas[0].v.score > 0 ? ideas[0] : null;
+    const next = slots.slice(1, 3).map((x) => `${slotLabel(x.key)} (${x.free.length})`).join(' · ');
+    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} in${s.maybe.length ? ` · ${s.maybe.length} maybe` : ''}</small>${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
+      ${isCreator() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : avStack(s.free, 3, 'xs')}</div>`);
+  } else {
+    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>No best time yet</b><small>Tap when you’re free below</small></span></div>`);
+  }
+  if (w.length) rows.push(`<div class="ov-row ov-wait"><span class="ov-ic">⏳</span><span class="ov-m"><b>Waiting on ${w.length}</b><small>${esc(names(w))}</small></span><button class="chip" data-act="nudge">Nudge</button></div>`);
+  else if (P.members.length > 1) rows.push(`<div class="ov-row"><span class="ov-ic">✅</span><span class="ov-m"><b>${me() && !me().done && !me().declined ? 'Everyone else has answered' : 'Everyone’s answered'}</b></span></div>`);
+  if (out.length) rows.push(`<div class="ov-row ov-out"><span class="ov-ic">❌</span><span class="ov-m"><b>Can’t make it</b><small>${esc(names(out))}</small></span></div>`);
+  if (ideas[0]) rows.push(`<button class="ov-row" data-tab="ideas"><span class="ov-ic">${esc(ideas[0].emoji || '💡')}</span><span class="ov-m"><b>${esc(ideas[0].title)}</b><small>Top idea · by ${ideas[0].user_id === ME.id ? 'you' : esc(memberName(ideas[0].user_id).split(' ')[0])} · 🔥 ${ideas[0].v.fire.length} · 👍 ${ideas[0].v.up.length}${ideas.length > 1 ? ` · ${ideas.length - 1} more` : ''}</small></span><span class="pr-go">›</span></button>`);
+  else rows.push(`<button class="ov-row" data-act="newIdea"><span class="ov-ic">💡</span><span class="ov-m"><b>Got an idea?</b><small>Add what to do</small></span><span class="pr-go">›</span></button>`);
+  const you = respondHTML(me());
+  if (you) rows.push(`<div class="ov-row ov-you">${you}</div>`);
+  return `<div class="ov">${rows.join('')}</div>`;
 }
 
 // ---------- WHEN tab ----------
@@ -662,14 +737,18 @@ function whenHTML() {
   const cks = customKeys();
   return `
     <div class="me-row">${av({ user_id: ME.id, name: ME.name })}<input class="in note" id="note" maxlength="60" placeholder="Add a note… (free after 8, can drive)" value="${esc(mine?.note || '')}" enterkeyhint="done"></div>
-    ${mine?.declined ? `<div class="outbar"><span>You said you can’t make it ❌</span><button class="chip" data-act="undecline">I’m back in</button></div>` : ''}
     ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>hold or swipe sideways to paint</span></div>` : ''}
     ${grid}
     <div class="xtra">
       ${cks.length ? `<div class="sec">Suggested times</div><div class="xgrid grid2">${cks.map((k) => cellHTML(k, top, `<span class="xl"><b>${esc(fmtDay(slotInfo(k).date))}</b><small>${esc(fmtTime(slotInfo(k).time))}</small></span>`)).join('')}</div>` : ''}
       <button class="btn ghost" data-act="addSlot">＋ Suggest a time</button>
-      ${!isCreator() && mine && !mine.declined ? '<button class="link del-plan" data-act="decline">Can’t make it ❌</button>' : ''}
     </div>`;
+}
+function respondHTML(mine) {
+  if (!mine) return '';
+  if (mine.declined) return `<div class="outbar"><span>You said you can’t make it ❌</span><button class="chip" data-act="undecline">I’m back in</button></div>`;
+  if (isCreator()) return '';
+  return `<div class="respond"><span>${mine.done ? 'You’re in ✅' : 'Tap when you’re free 👇'}</span><button class="btn out-btn" data-act="decline">❌ Can’t make it</button></div>`;
 }
 function dockHTML() {
   const done = me()?.done && !dirty;
@@ -803,12 +882,13 @@ function ideaCard(i, ix) {
     <div class="idea-top">
       <div class="idea-emo">${esc(i.emoji || '💡')}</div>
       <div class="idea-main"><h3>${esc(i.title)}</h3>
+        <div class="idea-by">${av(author, 0, 'xs')}<span>Suggested by <b>${mine ? 'you' : esc(author.name.split(' ')[0])}</b></span></div>
         <div class="tags">${place}${i.cost ? `<span class="tag">${costTxt(i.cost)}</span>` : ''}${i.slot_key ? `<span class="tag">📅 ${esc(slotLabel(i.slot_key))}</span>` : ''}</div></div>
       ${mine || isCreator() ? `<button class="icon sm" data-act="editIdea" data-id="${i.id}" aria-label="Edit">⋯</button>` : ''}
     </div>
     <div class="votes">${btn(2, '🔥', v.fire)}${btn(1, '👍', v.up)}${btn(-1, '👎', v.down)}
       <button class="vote cm ${open ? 'on' : ''}" data-act="cm" data-id="${i.id}">💬<b data-tk="c${i.id}">${cmts.length}</b></button></div>
-    <div class="idea-foot"><span class="by">${av(author, 0, 'xs')} ${esc(author.name.split(' ')[0])}${mine ? ' (you)' : ''}</span>${voters.length ? avStack(voters, 5, 'xs') : ''}</div>
+    <div class="idea-foot"><span class="by">${voters.length ? 'Into it:' : ''}</span>${voters.length ? avStack(voters, 5, 'xs') : ''}</div>
     ${open ? `<div class="cmts">${cmts.map(cmtHTML).join('')}
       <form class="cm-form" data-id="${i.id}"><input class="in" name="body" maxlength="140" placeholder="Say something…" autocomplete="off" enterkeyhint="send"><button class="send" aria-label="Send">↑</button></form></div>` : ''}
   </article>`;
@@ -883,7 +963,7 @@ function planHTML() {
     const opts = slots.slice(0, 3).map((s, ix) => ({ s, idea: ideas[ix] && ideas[ix].v.score > 0 ? ideas[ix] : ideas[0] }));
     top = bestCard(opts[0], 0) + (opts.length > 1 ? `<div class="sec">Backups</div>${opts.slice(1).map((o, ix) => bestCard(o, ix + 1)).join('')}` : '');
   }
-  return top + waitHTML() + squadHTML();
+  return waitHTML() + top + squadHTML();
 }
 function bestCard({ s, idea }, ix) {
   const must = (P.plan.must_come || []).filter((u) => !s.free.concat(s.maybe).some((m) => m.user_id === u));
@@ -929,6 +1009,19 @@ function squadHTML() {
 function declineBtn() {
   return me()?.declined ? '<button class="link" data-act="undecline">I can make it after all 👊</button>'
     : '<button class="link del-plan" data-act="decline">Can’t make it ❌</button>';
+}
+function openDeleteAccount() {
+  openSheet(`<div class="center-s"><div class="join-emo">🗑️</div>
+    <h2 class="sheet-h">Delete your account?</h2>
+    <p class="muted"><b>${esc(ME.name)}</b> goes for good: your times, ideas, comments and any plans you started. Can’t undo.</p>
+    <button class="btn big danger-solid" data-yes>Delete my account</button>
+    <button class="btn ghost" data-act="close">Keep it</button></div>`, (s, close) => {
+    $('[data-yes]', s).onclick = async (ev) => {
+      const b = ev.currentTarget; b.disabled = true;
+      try { const id = ME.id; await B.deleteMe(); AV.delete(id); ME = null; close(); renderHome(); toast('Account deleted 👋'); }
+      catch (er) { b.disabled = false; console.error(er); toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t work — try again'); }
+    };
+  });
 }
 function openRemovePlan() {
   const del = isCreator(), name = P.plan.name;

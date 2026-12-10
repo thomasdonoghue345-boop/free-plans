@@ -8,6 +8,7 @@ create table if not exists public.profiles (
   name text not null check (char_length(name) between 1 and 30),
   created_at timestamptz not null default now()
 );
+alter table public.profiles add column if not exists avatar text check (avatar is null or char_length(avatar) < 150000);
 
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -171,3 +172,11 @@ begin
     end if;
   end loop;
 end $$;
+
+-- Delete your own account. Everything of yours goes with it via the cascades.
+create or replace function public.delete_me() returns void
+language sql security definer set search_path = '' as $$
+  delete from auth.users where id = auth.uid();
+$$;
+revoke all on function public.delete_me() from public, anon;
+grant execute on function public.delete_me() to authenticated;

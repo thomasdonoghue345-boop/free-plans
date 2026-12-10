@@ -18,10 +18,15 @@ function everyone(planId, profiles, members) {
   return out;
 }
 function summarize(p, members, people, meId) {
-  const mine = members.find((m) => m.user_id === meId);
+  const byId = new Map(members.map((m) => [m.user_id, m]));
+  const mine = byId.get(meId);
   const yes = members.filter((m) => m.done && !m.declined).length;
   const no = members.filter((m) => m.declined).length;
-  return { ...p, yes, no, waiting: Math.max(0, people - yes - no), my: mine?.declined ? 'out' : mine?.done ? 'in' : 'waiting' };
+  const first = (n) => (n || 'Someone').trim().split(/\s+/)[0];
+  const answered = (id) => byId.get(id)?.done || byId.get(id)?.declined;
+  const waitNames = people.filter((pr) => pr.id !== meId && !answered(pr.id)).map((pr) => first(pr.name));
+  const outNames = people.filter((pr) => byId.get(pr.id)?.declined).map((pr) => first(pr.name));
+  return { ...p, yes, no, waiting: Math.max(0, people.length - yes - no), waitNames, outNames, my: mine?.declined ? 'out' : mine?.done ? 'in' : 'waiting' };
 }
 
 export const isDemo = () => new URLSearchParams(location.search).has('demo');
@@ -68,6 +73,13 @@ async function supabaseBackend(cfg) {
       return cur;
     },
     async signOut() { await sb.auth.signOut(); cur = null; },
+    async deleteMe() {
+      need();
+      const r = await sb.rpc('delete_me');
+      if (r.error) throw (r.error.code === 'PGRST202' || /delete_me/.test(r.error.message || '') ? new Error('needs-db-update') : r.error);
+      await sb.auth.signOut({ scope: 'local' }).catch(() => {});
+      cur = null;
+    },
     async rename(name) {
       need(); ok(await sb.from('profiles').update({ name }).eq('id', cur.id)); cur = { ...cur, name };
     },
@@ -77,10 +89,20 @@ async function supabaseBackend(cfg) {
       let r = await sel('user_id, done, declined');
       if (r.error && /declined/.test(r.error.message || '')) r = await sel('user_id, done'); // before the database update
       const rows = ok(r);
-      const { count } = await sb.from('profiles').select('id', { count: 'exact', head: true });
-      return rows.map(({ members, ...p }) => summarize(p, members, count || 0, cur.id));
+      const people = ok(await sb.from('profiles').select('id, name'));
+      return rows.map(({ members, ...p }) => summarize(p, members, people, cur.id));
     },
     async people() { need(); return ok(await sb.from('profiles').select('id, name').order('created_at')); },
+    async avatars() {
+      const r = await sb.from('profiles').select('id, avatar').not('avatar', 'is', null);
+      if (r.error) { if (/avatar/.test(r.error.message || '')) return []; throw r.error; } // before the database update
+      return r.data;
+    },
+    async setAvatar(avatar) {
+      need();
+      const r = await sb.from('profiles').update({ avatar }).eq('id', cur.id);
+      if (r.error) throw (/avatar/.test(r.error.message || '') ? new Error('needs-db-update') : r.error);
+    },
     watchPlans(cb) {
       const ch = sb.channel('home-' + Math.random().toString(36).slice(2));
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans' }, cb);
@@ -205,15 +227,30 @@ function demoBackend() {
       localStorage.setItem(KM, u.id); cur = { id: u.id, name: db.profiles[u.id] }; return cur;
     },
     async signOut() { localStorage.removeItem(KM); cur = null; },
+    async deleteMe() {
+      need(); const id = cur.id;
+      const gone = new Set(db.plans.filter((p) => p.creator === id).map((p) => p.id));
+      db.plans = db.plans.filter((p) => !gone.has(p.id));
+      for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions']) db[t] = db[t].filter((r) => !gone.has(r.plan_id) && r.user_id !== id);
+      const ideas = new Set(db.ideas.map((i) => i.id));
+      db.votes = db.votes.filter((v) => ideas.has(v.idea_id));
+      db.comments = db.comments.filter((c) => ideas.has(c.idea_id));
+      const coms = new Set(db.comments.map((c) => c.id));
+      db.reactions = db.reactions.filter((r) => coms.has(r.comment_id));
+      db.users = db.users.filter((u) => u.id !== id); delete db.profiles[id]; if (db.avatars) delete db.avatars[id];
+      localStorage.removeItem(KM); cur = null; save();
+    },
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
     async allPlans() {
       need();
-      const people = Object.keys(db.profiles).length;
+      const people = Object.entries(db.profiles).map(([id, name]) => ({ id, name }));
       return clone(db.plans.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))
         .map((p) => summarize(p, db.members.filter((m) => m.plan_id === p.id), people, cur.id)));
     },
     watchPlans(cb) { subs.add(cb); return () => subs.delete(cb); },
     async people() { need(); return Object.entries(db.profiles).map(([id, name]) => ({ id, name })); },
+    async avatars() { return Object.entries(db.avatars || {}).map(([id, avatar]) => ({ id, avatar })); },
+    async setAvatar(avatar) { need(); db.avatars = { ...(db.avatars || {}) }; if (avatar) db.avatars[cur.id] = avatar; else delete db.avatars[cur.id]; save(); },
     async myPlans() {
       need();
       const ids = new Set(db.members.filter((m) => m.user_id === cur.id).map((m) => m.plan_id));
