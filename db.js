@@ -9,14 +9,13 @@ export const genId = (n = 8) => {
   return Array.from(r, (x) => a[x % a.length]).join('');
 };
 
-// Everyone with an account is in every plan. A members row only records what they've done
-// (times, note, done, declined); people without one show as "waiting".
+// Everyone in the plan's crew is in the plan. A members row only records what they've done
+// (times, note, done, declined); people without one show as "waiting". People who left the crew drop out.
 function everyone(planId, profiles, members) {
   const byId = new Map(members.map((m) => [m.user_id, m]));
-  const out = profiles.map((pr) => ({ plan_id: planId, user_id: pr.id, note: '', done: false, declined: false, slots: {}, ...(byId.get(pr.id) || {}), name: pr.name || 'Someone' }));
-  for (const m of members) if (!profiles.some((pr) => pr.id === m.user_id)) out.push({ declined: false, ...m, name: m.name || 'Someone' });
-  return out;
+  return profiles.map((pr) => ({ plan_id: planId, user_id: pr.id, note: '', done: false, declined: false, slots: {}, ...(byId.get(pr.id) || {}), name: pr.name || 'Someone' }));
 }
+const codeFrom = (s) => (String(s || '').match(/\/c\/([A-Za-z0-9]{4,16})/)?.[1] || String(s || '')).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
 function summarize(p, members, people, meId) {
   const byId = new Map(members.map((m) => [m.user_id, m]));
   const mine = byId.get(meId);
@@ -56,6 +55,13 @@ async function supabaseBackend(cfg) {
   cur = await profile((await sb.auth.getSession()).data.session?.user);
 
   const need = () => { if (!cur) throw new Error('Not signed in'); };
+  const crewPeople = async (crewId) => ok(await sb.from('crew_members').select('user_id, role, joined_at, profile:profiles(name)').eq('crew_id', crewId).order('joined_at'))
+    .map((m) => ({ id: m.user_id, name: m.profile?.name || 'Someone', role: m.role, joined_at: m.joined_at }));
+  const rpc = async (fn, args) => {
+    const r = await sb.rpc(fn, args);
+    if (r.error) throw (r.error.code === 'PGRST202' ? new Error('needs-db-update') : r.error);
+    return r.data;
+  };
 
   return {
     demo: false,
@@ -83,16 +89,55 @@ async function supabaseBackend(cfg) {
     async rename(name) {
       need(); ok(await sb.from('profiles').update({ name }).eq('id', cur.id)); cur = { ...cur, name };
     },
-    async allPlans() {
+    async allPlans(crewId) {
       need();
-      const sel = (cols) => sb.from('plans').select(`*, members(${cols})`).order('created_at', { ascending: false }).limit(100);
-      let r = await sel('user_id, done, declined');
-      if (r.error && /declined/.test(r.error.message || '')) r = await sel('user_id, done'); // before the database update
-      const rows = ok(r);
-      const people = ok(await sb.from('profiles').select('id, name'));
+      const [rows, people] = await Promise.all([
+        sb.from('plans').select('*, members(user_id, done, declined)').eq('crew_id', crewId).order('created_at', { ascending: false }).limit(100).then(ok),
+        crewPeople(crewId),
+      ]);
       return rows.map(({ members, ...p }) => summarize(p, members, people, cur.id));
     },
-    async people() { need(); return ok(await sb.from('profiles').select('id, name').order('created_at')); },
+    async people(crewId) { need(); return crewPeople(crewId); },
+    // ---- crews ----
+    async myCrews() {
+      need();
+      const r = await sb.from('crew_members').select('role, crew:crews(id, name, code, created_by, created_at)').eq('user_id', cur.id);
+      if (r.error) throw (/crew/.test(r.error.message || '') ? new Error('needs-db-update') : r.error);
+      return r.data.filter((x) => x.crew).map(({ role, crew }) => ({ ...crew, role })).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    },
+    async createCrew(name) { need(); return rpc('create_crew', { crew_name: name }); },
+    async joinCrew(code) { need(); return rpc('join_crew', { invite: codeFrom(code) }); },
+    async joinPlanCrew(planId) { need(); return rpc('join_plan_crew', { plan: planId }); },
+    async crewPreview(code) { const r = await rpc('crew_preview', { invite: codeFrom(code) }); return r?.[0] ? { code: codeFrom(code), name: r[0].crew_name, people: r[0].people } : null; },
+    async renameCrew(id, name) { need(); ok(await sb.from('crews').update({ name }).eq('id', id)); },
+    async setRole(crewId, userId, role) {
+      need();
+      const rows = ok(await sb.from('crew_members').update({ role }).eq('crew_id', crewId).eq('user_id', userId).select('user_id'));
+      if (!rows.length) throw new Error('not-allowed');
+    },
+    async removeFromCrew(crewId, userId) {
+      need();
+      const rows = ok(await sb.from('crew_members').delete().eq('crew_id', crewId).eq('user_id', userId).select('user_id'));
+      if (!rows.length) throw new Error('not-allowed');
+    },
+    async leaveCrew(crewId) { need(); ok(await sb.from('crew_members').delete().eq('crew_id', crewId).eq('user_id', cur.id)); },
+    async resetCode(crewId) { need(); return rpc('reset_crew_code', { c: crewId }); },
+    async deleteCrew(crewId) {
+      need();
+      const rows = ok(await sb.from('crews').delete().eq('id', crewId).select('id'));
+      if (!rows.length) throw new Error('not-allowed');
+    },
+    // ---- nudge alerts ----
+    async savePush(sub) { need(); await rpc('save_push', { ep: sub.endpoint, k256: sub.keys.p256dh, kauth: sub.keys.auth }); },
+    async dropPush(ep) { await sb.rpc('drop_push', { ep }); },
+    async nudge(planId) {
+      need();
+      const token = (await sb.auth.getSession()).data.session?.access_token;
+      const r = await fetch('/api/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ plan: planId }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'nudge-failed');
+      return j;
+    },
     async avatars() {
       const r = await sb.from('profiles').select('id, avatar').not('avatar', 'is', null);
       if (r.error) { if (/avatar/.test(r.error.message || '')) return []; throw r.error; } // before the database update
@@ -107,6 +152,7 @@ async function supabaseBackend(cfg) {
       const ch = sb.channel('home-' + Math.random().toString(36).slice(2));
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans' }, cb);
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, cb);
+      ch.on('postgres_changes', { event: '*', schema: 'public', table: 'crew_members' }, cb);
       ch.subscribe();
       return () => sb.removeChannel(ch);
     },
@@ -115,19 +161,20 @@ async function supabaseBackend(cfg) {
       const rows = ok(await sb.from('members').select('plan:plans(*)').eq('user_id', cur.id));
       return rows.map((r) => r.plan).filter(Boolean).sort((a, b) => b.created_at.localeCompare(a.created_at));
     },
-    async planMeta(id) { return ok(await sb.from('plans').select('*').eq('id', id).maybeSingle()); },
+    async planMeta(id) { const r = await rpc('plan_preview', { plan: id }); return r?.[0] || null; },
     async load(id) {
+      const plan = ok(await sb.from('plans').select('*').eq('id', id).maybeSingle());
+      if (!plan) return null; // not there, or not in your crews
       const q = (t, sel = '*') => sb.from(t).select(sel).eq('plan_id', id);
-      const [plan, members, slots, ideas, votes, comments, reactions, profiles] = await Promise.all([
-        sb.from('plans').select('*').eq('id', id).maybeSingle(),
-        q('members', '*, profile:profiles(name)'),
-        q('custom_slots'), q('ideas'), q('votes'), q('comments'), q('reactions'),
-        sb.from('profiles').select('id, name'),
-      ]).then((rs) => rs.map(ok));
-      if (!plan) return null;
+      const [[members, slots, ideas, votes, comments, reactions, crew], people] = await Promise.all([
+        Promise.all([q('members'), q('custom_slots'), q('ideas'), q('votes'), q('comments'), q('reactions'),
+          sb.from('crews').select('id, name, created_by').eq('id', plan.crew_id).maybeSingle()]).then((rs) => rs.map(ok)),
+        crewPeople(plan.crew_id),
+      ]);
       return {
         plan, slots, ideas, votes, comments, reactions,
-        members: everyone(id, profiles, members.map(({ profile, ...m }) => ({ ...m, name: profile?.name }))),
+        crew: { ...crew, role: people.find((p) => p.id === cur.id)?.role || null },
+        members: everyone(id, people, members),
       };
     },
     watch(id, cb) {
@@ -171,8 +218,8 @@ async function supabaseBackend(cfg) {
     async deleteIdea(ideaId) { ok(await sb.from('ideas').delete().eq('id', ideaId)); },
     async deletePlan(id) {
       need();
-      const rows = ok(await sb.from('plans').delete().eq('id', id).eq('creator', cur.id).select('id'));
-      if (!rows?.length) throw new Error('Only the person who made the plan can delete it');
+      const rows = ok(await sb.from('plans').delete().eq('id', id).select('id'));
+      if (!rows?.length) throw new Error('Only the plan’s maker or a crew admin can delete it');
     },
     async leavePlan(id) { need(); ok(await sb.from('members').delete().eq('plan_id', id).eq('user_id', cur.id)); },
     async vote(planId, ideaId, value) {
@@ -195,7 +242,7 @@ async function supabaseBackend(cfg) {
 // ---- Demo store (this device only; for previewing the UI) ----------------------------
 function demoBackend() {
   const K = 'free_demo_v1', KM = 'free_demo_me';
-  const blank = () => ({ users: [], profiles: {}, plans: [], members: [], custom_slots: [], ideas: [], votes: [], comments: [], reactions: [] });
+  const blank = () => ({ users: [], profiles: {}, plans: [], members: [], custom_slots: [], ideas: [], votes: [], comments: [], reactions: [], crews: [], crew_members: [], nudges: [] });
   const read = () => { try { return { ...blank(), ...JSON.parse(localStorage.getItem(K) || '{}') }; } catch { return blank(); } };
   let db = read();
   const subs = new Set();
@@ -210,6 +257,28 @@ function demoBackend() {
   let cur = meId && db.profiles[meId] ? { id: meId, name: db.profiles[meId] } : null;
   const need = () => { if (!cur) throw new Error('Not signed in'); };
   const mem = (id) => db.members.find((m) => m.plan_id === id && m.user_id === cur.id);
+  const inCrew = (c, u = cur?.id) => db.crew_members.some((m) => m.crew_id === c && m.user_id === u);
+  const isAdmin = (c, u = cur?.id) => db.crew_members.some((m) => m.crew_id === c && m.user_id === u && m.role === 'admin');
+  const crewOf = (planId) => db.plans.find((p) => p.id === planId)?.crew_id;
+  const crewPeople = (c) => db.crew_members.filter((m) => m.crew_id === c).sort((a, b) => a.joined_at.localeCompare(b.joined_at))
+    .map((m) => ({ id: m.user_id, name: db.profiles[m.user_id] || 'Someone', role: m.role, joined_at: m.joined_at }));
+  const newCode = () => genId(8).toUpperCase();
+  const addToCrew = (c, u, role = 'member') => { if (!inCrew(c, u)) db.crew_members.push({ crew_id: c, user_id: u, role, joined_at: now() }); };
+  const dropCrew = (c) => {
+    const gone = new Set(db.plans.filter((p) => p.crew_id === c).map((p) => p.id));
+    db.plans = db.plans.filter((p) => !gone.has(p.id));
+    for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions', 'nudges']) db[t] = db[t].filter((r) => !gone.has(r.plan_id));
+    db.crews = db.crews.filter((x) => x.id !== c); db.crew_members = db.crew_members.filter((m) => m.crew_id !== c);
+  };
+  // Same as the database: empty crews go; a crew left without an admin gets its longest-standing member.
+  const leave = (c, u) => {
+    db.crew_members = db.crew_members.filter((m) => !(m.crew_id === c && m.user_id === u));
+    const left = db.crew_members.filter((m) => m.crew_id === c).sort((a, b) => a.joined_at.localeCompare(b.joined_at));
+    if (!left.length) return dropCrew(c);
+    if (!left.some((m) => m.role === 'admin')) left[0].role = 'admin';
+    const crew = db.crews.find((x) => x.id === c);
+    if (crew && (!crew.created_by || crew.created_by === u)) crew.created_by = left.find((m) => m.role === 'admin').user_id;
+  };
 
   return {
     demo: true,
@@ -229,6 +298,7 @@ function demoBackend() {
     async signOut() { localStorage.removeItem(KM); cur = null; },
     async deleteMe() {
       need(); const id = cur.id;
+      for (const m of db.crew_members.filter((x) => x.user_id === id)) leave(m.crew_id, id);
       const gone = new Set(db.plans.filter((p) => p.creator === id).map((p) => p.id));
       db.plans = db.plans.filter((p) => !gone.has(p.id));
       for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions']) db[t] = db[t].filter((r) => !gone.has(r.plan_id) && r.user_id !== id);
@@ -241,14 +311,71 @@ function demoBackend() {
       localStorage.removeItem(KM); cur = null; save();
     },
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
-    async allPlans() {
+    async allPlans(crewId) {
       need();
-      const people = Object.entries(db.profiles).map(([id, name]) => ({ id, name }));
-      return clone(db.plans.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))
+      if (!inCrew(crewId)) return [];
+      const people = crewPeople(crewId);
+      return clone(db.plans.filter((p) => p.crew_id === crewId).sort((a, b) => b.created_at.localeCompare(a.created_at))
         .map((p) => summarize(p, db.members.filter((m) => m.plan_id === p.id), people, cur.id)));
     },
     watchPlans(cb) { subs.add(cb); return () => subs.delete(cb); },
-    async people() { need(); return Object.entries(db.profiles).map(([id, name]) => ({ id, name })); },
+    async people(crewId) { need(); return inCrew(crewId) ? crewPeople(crewId) : []; },
+    async myCrews() {
+      need();
+      return clone(db.crew_members.filter((m) => m.user_id === cur.id).map((m) => ({ ...db.crews.find((c) => c.id === m.crew_id), role: m.role }))
+        .filter((c) => c.id).sort((a, b) => a.created_at.localeCompare(b.created_at)));
+    },
+    async createCrew(name) {
+      need();
+      const c = { id: genId(10), name: name.trim().slice(0, 40), code: newCode(), created_by: cur.id, created_at: now() };
+      db.crews.push(c); addToCrew(c.id, cur.id, 'admin'); save(); return c.id;
+    },
+    async joinCrew(code) {
+      need();
+      const c = db.crews.find((x) => x.code === codeFrom(code));
+      if (!c) throw new Error('bad-code');
+      addToCrew(c.id, cur.id); save(); return c.id;
+    },
+    async joinPlanCrew(planId) {
+      need();
+      const c = crewOf(planId);
+      if (!c) throw new Error('no-plan');
+      addToCrew(c, cur.id); save(); return c;
+    },
+    async crewPreview(code) {
+      const c = db.crews.find((x) => x.code === codeFrom(code));
+      return c ? { code: c.code, name: c.name, people: crewPeople(c.id).length } : null;
+    },
+    async renameCrew(id, name) { need(); if (!inCrew(id)) throw new Error('not-allowed'); db.crews.find((c) => c.id === id).name = name.slice(0, 40); save(); },
+    async setRole(crewId, userId, role) {
+      need();
+      const c = db.crews.find((x) => x.id === crewId);
+      if (!isAdmin(crewId) || c.created_by === userId) throw new Error('not-allowed');
+      db.crew_members.find((m) => m.crew_id === crewId && m.user_id === userId).role = role; save();
+    },
+    async removeFromCrew(crewId, userId) {
+      need();
+      const c = db.crews.find((x) => x.id === crewId);
+      if (userId !== cur.id && (!isAdmin(crewId) || c.created_by === userId)) throw new Error('not-allowed');
+      leave(crewId, userId); save();
+    },
+    async leaveCrew(crewId) { need(); leave(crewId, cur.id); save(); },
+    async resetCode(crewId) { need(); if (!isAdmin(crewId)) throw new Error('admins only'); const c = db.crews.find((x) => x.id === crewId); c.code = newCode(); save(); return c.code; },
+    async deleteCrew(crewId) { need(); if (!isAdmin(crewId)) throw new Error('not-allowed'); dropCrew(crewId); save(); },
+    async savePush() {},
+    async dropPush() {},
+    async nudge(planId) {
+      need();
+      const plan = db.plans.find((p) => p.id === planId);
+      if (!plan || !inCrew(plan.crew_id)) throw new Error('not-in-crew');
+      const answered = (u) => db.members.some((m) => m.plan_id === planId && m.user_id === u && (m.done || m.declined));
+      const waiting = crewPeople(plan.crew_id).filter((p) => p.id !== cur.id && !answered(p.id));
+      const recent = (u) => db.nudges.some((n) => n.plan_id === planId && n.to_user === u && Date.now() - n.at < 3 * 3600e3);
+      const fresh = waiting.filter((p) => !recent(p.id));
+      for (const p of fresh) db.nudges.push({ plan_id: planId, from_user: cur.id, to_user: p.id, at: Date.now() });
+      save();
+      return { pushed: [], nopush: fresh.map((p) => p.name), recent: waiting.filter((p) => !fresh.includes(p)).map((p) => p.name) };
+    },
     async avatars() { return Object.entries(db.avatars || {}).map(([id, avatar]) => ({ id, avatar })); },
     async setAvatar(avatar) { need(); db.avatars = { ...(db.avatars || {}) }; if (avatar) db.avatars[cur.id] = avatar; else delete db.avatars[cur.id]; save(); },
     async myPlans() {
@@ -256,20 +383,26 @@ function demoBackend() {
       const ids = new Set(db.members.filter((m) => m.user_id === cur.id).map((m) => m.plan_id));
       return clone(db.plans.filter((p) => ids.has(p.id)).sort((a, b) => b.created_at.localeCompare(a.created_at)));
     },
-    async planMeta(id) { return clone(db.plans.find((p) => p.id === id) || null); },
+    async planMeta(id) {
+      const p = db.plans.find((x) => x.id === id);
+      return p ? clone({ ...p, crew_name: db.crews.find((c) => c.id === p.crew_id)?.name || '' }) : null;
+    },
     async load(id) {
       const plan = db.plans.find((p) => p.id === id);
-      if (!plan) return null;
+      if (!plan || !inCrew(plan.crew_id)) return null;
       const f = (t) => clone(db[t].filter((r) => r.plan_id === id));
+      const crew = db.crews.find((c) => c.id === plan.crew_id);
       return {
         plan: clone(plan), slots: f('custom_slots'), ideas: f('ideas'), votes: f('votes'),
         comments: f('comments'), reactions: f('reactions'),
-        members: everyone(id, Object.entries(db.profiles).map(([pid, name]) => ({ id: pid, name })), f('members')),
+        crew: { id: crew.id, name: crew.name, created_by: crew.created_by, role: isAdmin(crew.id) ? 'admin' : 'member' },
+        members: everyone(id, crewPeople(plan.crew_id), f('members')),
       };
     },
     watch(id, cb) { subs.add(cb); return () => subs.delete(cb); },
     async createPlan(p) {
       need();
+      if (!inCrew(p.crew_id)) throw new Error('not-in-crew');
       const plan = { ...p, id: genId(), creator: cur.id, creator_name: cur.name, must_come: [], expected: [], locked: null, created_at: now() };
       db.plans.push(plan);
       db.members.push({ plan_id: plan.id, user_id: cur.id, note: '', done: false, slots: {}, updated_at: now() });
@@ -288,7 +421,7 @@ function demoBackend() {
     async updatePlan(id, patch) {
       need();
       const p = db.plans.find((x) => x.id === id);
-      if (p.creator !== cur.id) throw new Error('Only the creator can do that');
+      if (p.creator !== cur.id && !isAdmin(p.crew_id)) throw new Error('Only the creator can do that');
       Object.assign(p, clone(patch)); save();
     },
     async addSlot(id, key) {
@@ -299,7 +432,9 @@ function demoBackend() {
     async deleteSlot(id, key) { db.custom_slots = db.custom_slots.filter((s) => !(s.plan_id === id && s.key === key)); save(); },
     async deletePlan(id) {
       need();
-      db.plans = db.plans.filter((p) => p.id !== id);
+      const p = db.plans.find((x) => x.id === id);
+      if (!p || (p.creator !== cur.id && !isAdmin(p.crew_id))) throw new Error('Only the plan’s maker or a crew admin can delete it');
+      db.plans = db.plans.filter((x) => x.id !== id);
       for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions']) db[t] = db[t].filter((r) => r.plan_id !== id);
       save();
     },

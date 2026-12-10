@@ -180,3 +180,256 @@ language sql security definer set search_path = '' as $$
 $$;
 revoke all on function public.delete_me() from public, anon;
 grant execute on function public.delete_me() to authenticated;
+
+-- Crews: private groups. You only see the plans and people of crews you're in. ----------
+create table if not exists public.crews (
+  id text primary key default substr(md5(gen_random_uuid()::text), 1, 10),
+  name text not null check (char_length(name) between 1 and 40),
+  code text not null unique default upper(substr(md5(gen_random_uuid()::text), 1, 8)),
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.crew_members (
+  crew_id text not null references public.crews on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  role text not null default 'member' check (role in ('admin', 'member')),
+  joined_at timestamptz not null default now(),
+  primary key (crew_id, user_id)
+);
+create index if not exists crew_members_user on public.crew_members (user_id);
+alter table public.plans add column if not exists crew_id text references public.crews on delete cascade;
+create index if not exists plans_crew on public.plans (crew_id);
+
+-- Who's who (used by the rules below). They only answer about the signed-in person.
+create or replace function public.in_crew(c text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.crew_members where crew_id = c and user_id = auth.uid());
+$$;
+create or replace function public.crew_admin(c text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.crew_members where crew_id = c and user_id = auth.uid() and role = 'admin');
+$$;
+create or replace function public.crew_owner(c text) returns uuid
+language sql stable security definer set search_path = '' as $$
+  select created_by from public.crews where id = c;
+$$;
+create or replace function public.in_plan(p text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.plans pl join public.crew_members cm on cm.crew_id = pl.crew_id
+                 where pl.id = p and cm.user_id = auth.uid());
+$$;
+-- The plan's maker or an admin of its crew.
+create or replace function public.plan_boss(p text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.plans pl where pl.id = p and (pl.creator = auth.uid() or public.crew_admin(pl.crew_id)));
+$$;
+create or replace function public.shares_crew(u uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select u = auth.uid() or exists (select 1 from public.crew_members a join public.crew_members b on b.crew_id = a.crew_id
+                                   where a.user_id = auth.uid() and b.user_id = u);
+$$;
+
+alter table public.crews enable row level security;
+alter table public.crew_members enable row level security;
+
+-- Crews: members see their crew; anyone in it can rename it; admins can delete it.
+drop policy if exists "crews read" on public.crews;
+create policy "crews read" on public.crews for select to authenticated using (public.in_crew(id));
+drop policy if exists "crews rename" on public.crews;
+create policy "crews rename" on public.crews for update to authenticated using (public.in_crew(id)) with check (public.in_crew(id));
+drop policy if exists "crews delete" on public.crews;
+create policy "crews delete" on public.crews for delete to authenticated using (public.crew_admin(id));
+revoke insert, update on public.crews from anon, authenticated;
+grant update (name) on public.crews to authenticated;
+
+-- Crew members: members see each other; you can leave; admins can remove people and set roles
+-- (nobody but the crew's creator can remove or demote the creator).
+drop policy if exists "crew members read" on public.crew_members;
+create policy "crew members read" on public.crew_members for select to authenticated using (public.in_crew(crew_id));
+drop policy if exists "crew members remove" on public.crew_members;
+create policy "crew members remove" on public.crew_members for delete to authenticated
+  using (user_id = auth.uid() or (public.crew_admin(crew_id) and user_id is distinct from public.crew_owner(crew_id)));
+drop policy if exists "crew members role" on public.crew_members;
+create policy "crew members role" on public.crew_members for update to authenticated
+  using (public.crew_admin(crew_id) and user_id is distinct from public.crew_owner(crew_id)) with check (public.crew_admin(crew_id));
+revoke insert, update on public.crew_members from anon, authenticated;
+grant update (role) on public.crew_members to authenticated;
+
+-- Make a crew (you're its admin), or join one with an invite code or a plan link.
+create or replace function public.create_crew(crew_name text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare cid text;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  insert into public.crews (name, created_by) values (left(trim(crew_name), 40), auth.uid()) returning id into cid;
+  insert into public.crew_members (crew_id, user_id, role) values (cid, auth.uid(), 'admin');
+  return cid;
+end $$;
+create or replace function public.join_crew(invite text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare cid text;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  select id into cid from public.crews where code = upper(trim(invite));
+  if cid is null then raise exception 'bad-code'; end if;
+  insert into public.crew_members (crew_id, user_id) values (cid, auth.uid()) on conflict do nothing;
+  return cid;
+end $$;
+create or replace function public.join_plan_crew(plan text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare cid text;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  select crew_id into cid from public.plans where id = plan;
+  if cid is null then raise exception 'no-plan'; end if;
+  insert into public.crew_members (crew_id, user_id) values (cid, auth.uid()) on conflict do nothing;
+  return cid;
+end $$;
+create or replace function public.reset_crew_code(c text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare nc text;
+begin
+  if not public.crew_admin(c) then raise exception 'admins only'; end if;
+  update public.crews set code = upper(substr(md5(gen_random_uuid()::text), 1, 8)) where id = c returning code into nc;
+  return nc;
+end $$;
+-- What an invite link or plan link shows before you've joined (link previews, the join screen).
+create or replace function public.crew_preview(invite text) returns table (crew_name text, people int)
+language sql stable security definer set search_path = '' as $$
+  select c.name, (select count(*) from public.crew_members m where m.crew_id = c.id)::int
+  from public.crews c where c.code = upper(trim(invite));
+$$;
+create or replace function public.plan_preview(plan text)
+returns table (id text, name text, emoji text, accent text, start_date date, end_date date, slot_style text, creator_name text, locked jsonb, crew_name text)
+language sql stable security definer set search_path = '' as $$
+  select p.id, p.name, p.emoji, p.accent, p.start_date, p.end_date, p.slot_style, p.creator_name, p.locked, c.name
+  from public.plans p left join public.crews c on c.id = p.crew_id where p.id = plan;
+$$;
+revoke all on function public.create_crew(text), public.join_crew(text), public.join_plan_crew(text), public.reset_crew_code(text) from public, anon;
+grant execute on function public.create_crew(text), public.join_crew(text), public.join_plan_crew(text), public.reset_crew_code(text) to authenticated;
+grant execute on function public.crew_preview(text), public.plan_preview(text) to anon, authenticated;
+
+-- When someone leaves: an empty crew goes; a crew with no admin gets its longest-standing member as admin.
+create or replace function public.crew_after_leave() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare next_admin uuid;
+begin
+  if not exists (select 1 from public.crew_members where crew_id = old.crew_id) then
+    delete from public.crews where id = old.crew_id;
+    return null;
+  end if;
+  if not exists (select 1 from public.crew_members where crew_id = old.crew_id and role = 'admin') then
+    select user_id into next_admin from public.crew_members where crew_id = old.crew_id order by joined_at limit 1;
+    update public.crew_members set role = 'admin' where crew_id = old.crew_id and user_id = next_admin;
+  end if;
+  update public.crews c set created_by = (select user_id from public.crew_members where crew_id = old.crew_id and role = 'admin' order by joined_at limit 1)
+  where c.id = old.crew_id and (c.created_by is null or c.created_by = old.user_id);
+  return null;
+end $$;
+drop trigger if exists crew_after_leave on public.crew_members;
+create trigger crew_after_leave after delete on public.crew_members for each row execute procedure public.crew_after_leave();
+
+-- A plan made without a crew goes in your first crew.
+create or replace function public.plan_default_crew() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.crew_id is null then
+    select crew_id into new.crew_id from public.crew_members where user_id = auth.uid() order by joined_at limit 1;
+  end if;
+  return new;
+end $$;
+drop trigger if exists plan_default_crew on public.plans;
+create trigger plan_default_crew before insert on public.plans for each row execute procedure public.plan_default_crew();
+
+-- Plans and everything in them: only your crews.
+drop policy if exists "profiles read" on public.profiles;
+create policy "profiles read" on public.profiles for select to authenticated using (public.shares_crew(id));
+drop policy if exists "plans read" on public.plans;
+create policy "plans read" on public.plans for select to authenticated using (public.in_crew(crew_id));
+drop policy if exists "plans insert" on public.plans;
+create policy "plans insert" on public.plans for insert to authenticated with check (creator = auth.uid() and public.in_crew(crew_id));
+drop policy if exists "plans update" on public.plans;
+create policy "plans update" on public.plans for update to authenticated
+  using (creator = auth.uid() or public.crew_admin(crew_id)) with check (public.in_crew(crew_id));
+drop policy if exists "plans delete" on public.plans;
+create policy "plans delete" on public.plans for delete to authenticated using (creator = auth.uid() or public.crew_admin(crew_id));
+
+do $$
+declare t text;
+begin
+  foreach t in array array['members','custom_slots','ideas','votes','comments','reactions'] loop
+    execute format('drop policy if exists "%1$s read" on public.%1$I; drop policy if exists "%1$s insert" on public.%1$I', t);
+    execute format('create policy "%1$s read" on public.%1$I for select to authenticated using (public.in_plan(plan_id))', t);
+    execute format('create policy "%1$s insert" on public.%1$I for insert to authenticated with check (user_id = auth.uid() and public.in_plan(plan_id))', t);
+  end loop;
+end $$;
+drop policy if exists "ideas delete by creator" on public.ideas;
+create policy "ideas delete by creator" on public.ideas for delete to authenticated using (public.plan_boss(plan_id));
+drop policy if exists "slots delete by creator" on public.custom_slots;
+create policy "slots delete by creator" on public.custom_slots for delete to authenticated using (public.plan_boss(plan_id));
+
+do $$
+declare t text;
+begin
+  foreach t in array array['crews','crew_members'] loop
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
+
+-- Nudge alerts ------------------------------------------------------------------------
+-- Phones that turned alerts on. Only reachable through the functions below.
+create table if not exists public.push_subs (
+  endpoint text primary key check (char_length(endpoint) < 1000),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  p256dh text not null check (char_length(p256dh) < 200),
+  auth text not null check (char_length(auth) < 100),
+  created_at timestamptz not null default now()
+);
+alter table public.push_subs enable row level security;
+create table if not exists public.nudges (
+  plan_id text not null references public.plans on delete cascade,
+  from_user uuid not null references public.profiles(id) on delete cascade,
+  to_user uuid not null references public.profiles(id) on delete cascade,
+  at timestamptz not null default now()
+);
+create index if not exists nudges_plan_to on public.nudges (plan_id, to_user, at);
+alter table public.nudges enable row level security;
+
+create or replace function public.save_push(ep text, k256 text, kauth text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.push_subs where endpoint = ep;
+  insert into public.push_subs (endpoint, user_id, p256dh, auth) values (ep, auth.uid(), k256, kauth);
+end $$;
+create or replace function public.drop_push(ep text) returns void
+language sql security definer set search_path = '' as $$
+  delete from public.push_subs where endpoint = ep and public.shares_crew(user_id);
+$$;
+-- Nudge everyone in the plan's crew who hasn't answered. Each person gets at most one nudge per plan
+-- every 3 hours (fresh = false means they were nudged recently). Returns where to send the alerts.
+create or replace function public.nudge(plan text)
+returns table (uid uuid, uname text, fresh boolean, ep text, k256 text, kauth text, from_name text, plan_name text, plan_emoji text)
+language plpgsql security definer set search_path = '' as $$
+declare cid text; pname text; pemoji text; mname text;
+begin
+  select p.crew_id, p.name, p.emoji into cid, pname, pemoji from public.plans p where p.id = plan;
+  if cid is null or not public.in_crew(cid) then raise exception 'not-in-crew'; end if;
+  select pr.name into mname from public.profiles pr where pr.id = auth.uid();
+  return query
+  with waiting as (
+    select cm.user_id as w_id, pr.name as w_name,
+      not exists (select 1 from public.nudges n where n.plan_id = plan and n.to_user = cm.user_id and n.at > now() - interval '3 hours') as w_fresh
+    from public.crew_members cm join public.profiles pr on pr.id = cm.user_id
+    where cm.crew_id = cid and cm.user_id <> auth.uid()
+      and not exists (select 1 from public.members m where m.plan_id = plan and m.user_id = cm.user_id and (m.done or m.declined))
+  ), logged as (
+    insert into public.nudges (plan_id, from_user, to_user) select plan, auth.uid(), w.w_id from waiting w where w.w_fresh returning to_user
+  )
+  select w.w_id, w.w_name, w.w_fresh, s.endpoint, s.p256dh, s.auth, mname, pname, pemoji
+  from waiting w left join public.push_subs s on s.user_id = w.w_id and w.w_fresh;
+end $$;
+revoke all on function public.save_push(text, text, text), public.drop_push(text), public.nudge(text) from public, anon;
+grant execute on function public.save_push(text, text, text), public.drop_push(text), public.nudge(text) to authenticated;

@@ -2,5 +2,10 @@
   "name": "free-plans",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "node dev-server.js" }
+  "scripts": {
+    "dev": "node dev-server.js"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
 }

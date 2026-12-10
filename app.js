@@ -166,6 +166,7 @@ function confetti() {
 let B = null, ME = null;
 let P = null, planId = null, unwatch = null;
 let homeUnwatch = null, homeTok = 0;
+let CREWS = [], CREW = null, crewsLoaded = false;
 function stopHomeWatch() { homeUnwatch?.(); homeUnwatch = null; homeTok++; }
 let tab = 'when';
 let mySlots = {}, dirty = false, saveTimer = null;
@@ -180,7 +181,9 @@ const footer = `<footer class="foot">built with Claude ✦</footer>`;
 // ---------- routing ----------
 function parseRoute() {
   const m = location.pathname.match(/^\/p\/([A-Za-z0-9]{4,16})\/?$/);
-  return m ? { name: 'plan', id: m[1] } : { name: 'home' };
+  if (m) return { name: 'plan', id: m[1] };
+  const c = location.pathname.match(/^\/c\/([A-Za-z0-9]{4,16})\/?$/);
+  return c ? { name: 'crew', code: c[1].toUpperCase() } : { name: 'home' };
 }
 function go(path) { history.pushState({}, '', link(path)); route(); window.scrollTo(0, 0); }
 addEventListener('popstate', () => route());
@@ -190,6 +193,7 @@ function route() {
   if (r.name !== 'plan' || r.id !== planId) leavePlan();
   if (!B) return;
   if (r.name === 'plan') return ME ? openPlan(r.id) : renderJoin(r.id);
+  if (r.name === 'crew') return ME ? joinCrewLink(r.code) : renderCrewJoin(r.code);
   renderHome();
 }
 
@@ -208,10 +212,12 @@ function leavePlan() {
   const meta = window.__META;
   // Instant first paint for friends opening a link: show the plan's join screen before anything loads.
   if (r.name === 'plan' && meta?.id === r.id && !hasStoredSession()) renderJoinScreen(meta);
+  if (r.name === 'crew' && meta?.crew?.code === r.code && !hasStoredSession()) renderCrewJoinScreen(meta.crew);
   try { B = await createBackend(CONFIG); } catch (e) { console.error(e); B = null; }
   if (!B) return renderNoStorage();
   ME = B.me();
   route();
+  if (pushOK() && !demo) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();
 
 function renderNoStorage() {
@@ -307,13 +313,22 @@ async function renderHome() {
     <header class="home-top"><div class="logo">FREE<span>?</span></div>
       ${ME ? `<button class="chip" data-act="me">${av({ user_id: ME.id, name: ME.name }, 0, 'sm')} ${esc(ME.name)}</button>` : `<button class="chip" data-act="login">Log in</button>`}</header>
     <section class="home-hero">${heroGrid()}<h1>When’s everyone free?</h1></section>
+    ${ME ? '<div id="crewbar" class="crewbar"></div>' : ''}
     <button class="btn big" data-act="new">Start a plan ⚡</button>
+    <div id="alerts"></div>
     <div id="myplans" class="plans"></div>
     <div id="crew"></div>
     ${footer}</div>`;
   app.onclick = async (e) => {
     const a = e.target.closest('[data-act]')?.dataset.act;
-    if (a === 'new') renderCreate();
+    if (a === 'new') { if (ME && crewsLoaded && !CREW) openNewCrew(); else renderCreate(); }
+    if (a === 'crew') openCrewSheet();
+    if (a === 'invite') openInvite();
+    if (a === 'newCrew') openNewCrew();
+    if (a === 'joinCode') openJoinCode();
+    if (a === 'alertsOn') { if (await alertsOn()) fillAlerts(); }
+    if (a === 'alertsHow') openAlertsHow(e.target.closest('[data-st]')?.dataset.st);
+    if (a === 'alertsX') { ls.set('alertsX', 1); $('#alerts').innerHTML = ''; }
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
     if (a === 'me') openSheet(`<div class="center-s"><label class="av-pick">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}<span class="av-cam">📷</span><input type="file" accept="image/*" id="avFile" hidden></label>
       <small class="muted">Tap to ${AV.has(ME.id) ? 'change' : 'add'} your photo</small>
@@ -321,21 +336,29 @@ async function renderHome() {
       <button class="btn big" data-act="close">Done</button>
       <details class="rn"><summary>Change your name</summary>
       <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}" aria-label="New name"><button class="btn">Save name</button></form></details>
+      <div class="alert-row" id="alertRow"></div>
       ${AV.has(ME.id) ? '<button class="link" data-rmpic>Remove photo</button>' : ''}
       <button class="link" data-out>Log out</button>
       <button class="link del-plan" data-delacc>Delete account</button></div>`, (s, close) => {
       $('#avFile', s).onchange = async (ev) => { const file = ev.target.files?.[0]; if (!file) return; await savePic(file); close(); renderHome(); };
       $('[data-rmpic]', s)?.addEventListener('click', async () => { try { await B.setAvatar(null); AV.delete(ME.id); close(); renderHome(); } catch (er) { fail(er); } });
       $('#rn', s).onsubmit = async (ev) => { ev.preventDefault(); const n = ev.target.n.value.trim(); if (!n) return; try { await B.rename(n); ME = B.me(); close(); renderHome(); } catch (er) { fail(er); } };
-      $('[data-out]', s).onclick = async () => { await B.signOut(); ME = null; close(); renderHome(); };
+      $('[data-out]', s).onclick = async () => { await alertsOff(); await B.signOut(); ME = null; CREWS = []; CREW = null; crewsLoaded = false; close(); renderHome(); };
       $('[data-delacc]', s).onclick = () => { close(); setTimeout(openDeleteAccount, 220); };
+      fillAlertRow($('#alertRow', s));
     });
     const card = e.target.closest('[data-plan]');
     if (card) go(`/p/${card.dataset.plan}`);
   };
   stopHomeWatch();
-  if (!ME) { $('#myplans').innerHTML = `<p class="muted small home-hint">Log in to see everyone’s plans</p>`; return; }
+  if (!ME) { $('#myplans').innerHTML = `<p class="muted small home-hint">Log in to see your crew’s plans</p>`; return; }
   const tok = homeTok;
+  if (crewsLoaded) fillCrewBar();
+  try { await loadCrews(); } catch (e) { console.error(e); if (e?.message === 'needs-db-update') toast('Needs a quick database update first'); }
+  if (tok !== homeTok || !$('#crewbar')) return;
+  fillCrewBar();
+  fillAlerts();
+  syncAlerts();
   loadAvatars().finally(() => {
     if (tok !== homeTok) return;
     fillCrew();
@@ -345,23 +368,281 @@ async function renderHome() {
   await fillPlans(true);
   if (tok !== homeTok || !$('#myplans')) return;
   let t = null;
-  homeUnwatch = B.watchPlans?.(() => { clearTimeout(t); t = setTimeout(() => fillPlans(false), 400); }) || null;
+  homeUnwatch = B.watchPlans?.(() => {
+    clearTimeout(t);
+    t = setTimeout(async () => { try { await loadCrews(); } catch {} if (tok !== homeTok) return; fillCrewBar(); fillPlans(false); fillCrew(); }, 400);
+  }) || null;
 }
-// Everyone who's signed up — they're all in every plan.
+// ---------- crews ----------
+async function loadCrews() {
+  CREWS = await B.myCrews();
+  crewsLoaded = true;
+  CREW = CREWS.find((c) => c.id === ls.get('crew')) || CREWS[0] || null;
+  if (CREW) ls.set('crew', CREW.id);
+  return CREWS;
+}
+function pickCrew(id) { ls.set('crew', id); CREW = CREWS.find((c) => c.id === id) || CREW; }
+const crewAdmin = () => CREW?.role === 'admin';
+function fillCrewBar() {
+  const bar = $('#crewbar'), start = $('.home [data-act="new"]');
+  if (!bar) return;
+  if (!CREW) {
+    bar.innerHTML = `<div class="crew-empty"><div class="ce-emo">👥</div><b>Get your crew on here</b>
+      <p class="muted small">Plans are private to your crew. Make one, then drop the invite link in the group chat.</p>
+      <button class="btn big" data-act="newCrew">Make a crew</button><button class="link" data-act="joinCode">Got an invite code?</button></div>`;
+    if (start) start.hidden = true;
+    return;
+  }
+  if (start) start.hidden = false;
+  bar.innerHTML = `<button class="crew-pick" data-act="crew"><span class="cp-ic">👥</span><b>${esc(CREW.name)}</b><span class="cp-more">▾</span></button>
+    <button class="chip acc" data-act="invite">＋ Invite</button>`;
+}
+// Everyone in your crew — they're all in every plan.
 async function fillCrew() {
+  const box = $('#crew');
+  if (!box) return;
+  if (!CREW) { box.innerHTML = ''; return; }
   try {
-    const people = await B.people();
-    const box = $('#crew');
-    if (!box || !people.length) return;
+    const people = await B.people(CREW.id);
+    if (!$('#crew') || !people.length) return;
     people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
-    box.innerHTML = `<h2 class="sec">The crew · ${people.length}</h2><div class="crew">${people.map((u, i) =>
+    box.innerHTML = `<h2 class="sec">In the crew · ${people.length}</h2><div class="crew">${people.map((u, i) =>
       `<span class="crew-p">${av({ user_id: u.id, name: u.name }, i)}<small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>`;
   } catch (e) { console.error(e); }
+}
+async function openCrewSheet() {
+  if (!CREW) return openNewCrew();
+  let people = [];
+  try { people = await B.people(CREW.id); } catch (e) { return fail(e); }
+  const admin = crewAdmin(), owner = CREW.created_by, others = CREWS.filter((c) => c.id !== CREW.id);
+  openSheet(`<div class="crew-s">
+    <div class="cs-top"><span class="cs-emo">👥</span><h2 class="sheet-h">${esc(CREW.name)}</h2><button class="icon sm" data-rename aria-label="Rename crew">✏️</button></div>
+    <form class="form cs-rename" id="crewRename" hidden><input class="in" name="n" maxlength="40" value="${esc(CREW.name)}" aria-label="Crew name" autocomplete="off"><button class="btn">Save</button></form>
+    <button class="btn big" data-invite>Invite mates 🔗</button>
+    <div class="sec">In the crew · ${people.length}</div>
+    <div class="cs-list">${people.map((p, i) => `<div class="mrow" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
+      <span class="m-main"><b>${esc(p.name)}${p.id === ME.id ? ' <small>(you)</small>' : ''}</b>${p.id === owner ? '<small>👑 Admin · made the crew</small>' : p.role === 'admin' ? '<small>⭐ Admin</small>' : ''}</span>
+      ${admin && p.id !== ME.id && p.id !== owner ? `<button class="icon sm" data-man="${esc(p.id)}" aria-label="Manage ${esc(p.name)}">⋯</button>` : ''}</div>`).join('')}</div>
+    ${admin ? '<button class="link" data-reset>Make a new invite link</button>' : ''}
+    ${others.length ? `<div class="sec">Your other crews</div>${others.map((c) => `<button class="cs-switch" data-switch="${esc(c.id)}">👥 <b>${esc(c.name)}</b><span>Switch ›</span></button>`).join('')}` : ''}
+    <div class="cs-more"><button class="chip" data-newcrew>＋ New crew</button><button class="chip" data-joincode>Join with a code</button></div>
+    <button class="link" data-leave>Leave ${esc(CREW.name)}</button>
+    ${admin ? '<button class="link del-plan" data-delcrew>Delete crew</button>' : ''}
+  </div>`, (s, close) => {
+    const then = (fn) => () => { close(); setTimeout(fn, 230); };
+    $('[data-rename]', s).onclick = () => { const f = $('#crewRename', s); f.hidden = !f.hidden; if (!f.hidden) f.n.focus(); };
+    $('#crewRename', s).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const n = ev.target.n.value.trim();
+      if (!n) return;
+      try { await B.renameCrew(CREW.id, n); CREW.name = n; close(); renderHome(); toast('Crew renamed ✏️'); } catch (er) { fail(er); }
+    };
+    $('[data-invite]', s).onclick = then(() => openInvite());
+    $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man))); });
+    $('[data-reset]', s)?.addEventListener('click', async () => {
+      try { CREW.code = await B.resetCode(CREW.id); close(); toast('New invite link made — old one’s dead 🔗'); setTimeout(() => openInvite(), 230); } catch (er) { fail(er); }
+    });
+    $$('[data-switch]', s).forEach((b) => { b.onclick = () => { pickCrew(b.dataset.switch); close(); renderHome(); }; });
+    $('[data-newcrew]', s).onclick = then(openNewCrew);
+    $('[data-joincode]', s).onclick = then(openJoinCode);
+    $('[data-leave]', s).onclick = then(() => confirmSheet('👋', `Leave ${CREW.name}?`, 'You won’t see its plans any more. You can rejoin with an invite link.', 'Leave crew', async () => {
+      await B.leaveCrew(CREW.id); ls.set('crew', null); toast('Left the crew 👋'); renderHome();
+    }));
+    $('[data-delcrew]', s)?.addEventListener('click', then(() => confirmSheet('🗑️', `Delete ${CREW.name}?`, 'Gone for everyone: the crew and all its plans. Can’t undo.', 'Delete crew', async () => {
+      await B.deleteCrew(CREW.id); ls.set('crew', null); toast('Crew deleted 🗑️'); renderHome();
+    })));
+  });
+}
+function confirmSheet(emo, title, text, yes, action) {
+  openSheet(`<div class="center-s"><div class="join-emo">${emo}</div><h2 class="sheet-h">${esc(title)}</h2><p class="muted">${esc(text)}</p>
+    <button class="btn big danger-solid" data-yes>${esc(yes)}</button><button class="btn ghost" data-act="close">Cancel</button></div>`, (s, close) => {
+    $('[data-yes]', s).onclick = async (ev) => {
+      ev.currentTarget.disabled = true;
+      try { await action(); close(); } catch (er) { close(); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); console.error(er); }
+    };
+  });
+}
+function openManage(p) {
+  if (!p) return;
+  const isAdm = p.role === 'admin';
+  openSheet(`<div class="center-s">${av({ user_id: p.id, name: p.name }, 0, 'lg')}<h2 class="sheet-h">${esc(p.name)}</h2>
+    <p class="muted">${isAdm ? '⭐ Admin' : 'Member'} of ${esc(CREW.name)}</p>
+    <button class="btn big ghost" data-role>${isAdm ? 'Remove admin' : 'Make admin ⭐'}</button>
+    <button class="btn big danger-solid" data-kick>Remove from crew</button>
+    <button class="link" data-act="close">Cancel</button></div>`, (s, close) => {
+    $('[data-role]', s).onclick = async () => {
+      try { await B.setRole(CREW.id, p.id, isAdm ? 'member' : 'admin'); close(); toast(isAdm ? `${p.name} isn’t admin now` : `${p.name} is an admin ⭐`); setTimeout(openCrewSheet, 230); }
+      catch (er) { close(); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); }
+    };
+    $('[data-kick]', s).onclick = async () => {
+      try { await B.removeFromCrew(CREW.id, p.id); close(); toast(`${p.name} removed`); fillCrew(); setTimeout(openCrewSheet, 230); }
+      catch (er) { close(); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); }
+    };
+  });
+}
+function openNewCrew() {
+  openSheet(`<form class="form" id="newCrew" novalidate><div class="ce-emo">👥</div><h2 class="sheet-h">Name your crew</h2>
+    <p class="muted">Only people in it see its plans. You’ll be the admin.</p>
+    <input class="in huge" name="n" maxlength="40" placeholder="The Lads" autocomplete="off" enterkeyhint="done">
+    <div class="err"></div><button class="btn big">Make crew 👥</button></form>`, (s, close) => {
+    $('#newCrew', s).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = ev.target, n = f.n.value.trim();
+      if (!n) { $('.err', f).textContent = 'Give it a name'; f.n.focus(); return; }
+      const b = $('button', f); b.disabled = true;
+      try { const id = await B.createCrew(n); await loadCrews(); pickCrew(id); close(); renderHome(); setTimeout(() => openInvite(true), 350); }
+      catch (er) { b.disabled = false; $('.err', f).textContent = er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t work — try again'; console.error(er); }
+    };
+  });
+}
+function openJoinCode() {
+  openSheet(`<form class="form" id="joinCode" novalidate><h2 class="sheet-h">Join a crew</h2><p class="muted">Paste the invite link or type the code.</p>
+    <input class="in big" name="c" placeholder="Link or code" autocomplete="off" autocapitalize="characters" enterkeyhint="go">
+    <div class="err"></div><button class="btn big">Join 👊</button></form>`, (s, close) => {
+    $('#joinCode', s).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = ev.target, v = f.c.value.trim();
+      if (!v) return f.c.focus();
+      const b = $('button', f); b.disabled = true;
+      try { const id = await B.joinCrew(v); await loadCrews(); pickCrew(id); close(); renderHome(); toast(`You’re in ${CREW?.name || 'the crew'} 👊`); }
+      catch (er) { b.disabled = false; $('.err', f).textContent = /bad-code/.test(er?.message) ? 'That code doesn’t work — check it' : 'Didn’t work — try again'; }
+    };
+  });
+}
+function openInvite(fresh = false) {
+  if (!CREW) return;
+  const url = absLink(`/c/${CREW.code}`), text = `Join ${CREW.name} on FREE? 👥`;
+  openSheet(`<div class="center-s share-s"><div class="lk-emo">👥</div>
+    <h2 class="sheet-h">${fresh ? `${esc(CREW.name)} is live ⚡` : `Invite to ${esc(CREW.name)}`}</h2>
+    <p class="muted">Drop this in the group chat. Anyone with the link can join.</p>
+    <button class="btn big" data-sh>Share invite link</button>
+    <button class="urlbox" data-cp>${esc(url.replace(/^https?:\/\//, ''))}<span>Copy</span></button>
+    <p class="muted small">Or they type the code <b class="code">${esc(CREW.code)}</b></p></div>`, (s) => {
+    $('[data-sh]', s).onclick = () => shareLink(url, text);
+    $('[data-cp]', s).onclick = () => copy(url, 'Invite link copied 🔗');
+  });
+}
+// Someone opened an invite link.
+async function joinCrewLink(code) {
+  app.innerHTML = `<div class="screen center"><div class="logo pulse">FREE<span>?</span></div></div>`;
+  try {
+    const id = await B.joinCrew(code);
+    await loadCrews(); pickCrew(id);
+    history.replaceState({}, '', link('/'));
+    renderHome(); toast(`You’re in ${CREW?.name || 'the crew'} 👊`);
+  } catch (e) {
+    console.error(e);
+    history.replaceState({}, '', link('/'));
+    renderHome(); toast(/bad-code/.test(e?.message) ? 'That invite link’s old — ask for a new one' : 'Couldn’t join — try again');
+  }
+}
+function renderCrewJoinScreen(c) {
+  setAccent('volt');
+  document.title = `👥 Join ${c.name}`;
+  app.innerHTML = `<div class="screen join"><div class="join-glow"></div>
+    <div class="join-hero"><div class="join-emo">👥</div><h1>${esc(c.name)}</h1>
+    <p class="muted">${c.people ? `${c.people} ${c.people === 1 ? 'person' : 'people'} in the crew · ` : ''}join to see the plans</p></div>
+    <div class="authbox"></div>${footer}</div>`;
+  if (B) bindAuth($('.authbox'), {}, () => joinCrewLink(c.code));
+  else $('.authbox').innerHTML = authFormHTML('signup');
+}
+async function renderCrewJoin(code) {
+  const meta = window.__META?.crew?.code === code ? window.__META.crew : await B.crewPreview(code).catch(() => null);
+  if (!meta) return renderNotFound('Invite not found', 'The link might be old — ask for a new one.');
+  renderCrewJoinScreen(meta);
+}
+// ---------- nudge alerts (push) ----------
+const VAPID = CONFIG.VAPID_PUBLIC || '';
+const UA = navigator.userAgent;
+const isIOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const inAppBrowser = /Snapchat|Instagram|FBAN|FBAV|TikTok|musical_ly/i.test(UA);
+const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+function pushOK() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+async function alertStatus() {
+  if (demo) return ls.get('demoAlerts') ? 'on' : 'off';
+  if (!VAPID) return 'unsupported';
+  if (!pushOK()) return isIOS ? (standalone() ? 'old-ios' : inAppBrowser ? 'open-safari' : 'add-home') : inAppBrowser ? 'open-browser' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  try {
+    const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+    return sub && Notification.permission === 'granted' ? 'on' : 'off';
+  } catch { return 'off'; }
+}
+function b64u(s) {
+  const b = atob((s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+async function alertsOn() {
+  if (demo) { ls.set('demoAlerts', 1); toast('Nudge alerts on 🔔'); return true; }
+  try {
+    const perm = await Notification.requestPermission(); // first, while it still counts as a tap (iPhone)
+    if (perm !== 'granted') { toast(perm === 'denied' ? 'Alerts are blocked — allow them in Settings' : 'No worries'); return false; }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID) });
+    await B.savePush(sub.toJSON());
+    sessionStorage.setItem('freePush', ME.id);
+    toast('Nudge alerts on 🔔'); buzz(12); return true;
+  } catch (e) { console.error(e); toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t turn alerts on — try again'); return false; }
+}
+async function alertsOff() {
+  if (demo) { ls.set('demoAlerts', 0); return; }
+  try {
+    const sub = pushOK() ? await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null;
+    if (sub) { await B.dropPush(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
+  } catch (e) { console.error(e); }
+}
+// Keep the server's copy of this phone fresh (new login here, renewed subscription).
+async function syncAlerts() {
+  if (demo || !pushOK() || !ME || sessionStorage.getItem('freePush') === ME.id) return;
+  try {
+    const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+    if (sub && Notification.permission === 'granted') { await B.savePush(sub.toJSON()); sessionStorage.setItem('freePush', ME.id); }
+  } catch {}
+}
+async function fillAlerts() {
+  const box = $('#alerts');
+  if (!box || !ME || !CREW) return;
+  const st = await alertStatus();
+  if (!$('#alerts')) return;
+  if (ls.get('alertsX') || !['off', 'add-home', 'open-safari', 'open-browser'].includes(st)) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when you’re nudged</b><small>Only when a mate nudges you to answer. Nothing else.</small></span>
+    ${st === 'off' ? '<button class="chip acc" data-act="alertsOn">Turn on</button>' : `<button class="chip acc" data-act="alertsHow" data-st="${st}">How?</button>`}
+    <button class="ac-x" data-act="alertsX" aria-label="Hide">✕</button></div>`;
+}
+async function fillAlertRow(box) {
+  if (!box) return;
+  const st = await alertStatus();
+  const txt = { on: 'On — you’ll get a ping when nudged', off: 'Off', denied: 'Blocked in your phone’s settings', unsupported: 'This browser can’t do alerts' }[st] || 'Needs one quick step';
+  box.innerHTML = `<span class="ar-m"><b>🔔 Nudge alerts</b><small>${txt}</small></span>
+    ${st === 'on' ? '<button class="chip" data-al="off">Turn off</button>' : st === 'off' ? '<button class="chip acc" data-al="on">Turn on</button>' : st === 'unsupported' ? '' : `<button class="chip acc" data-al="how">How?</button>`}`;
+  const b = $('[data-al]', box);
+  if (b) b.onclick = async () => {
+    if (b.dataset.al === 'on') await alertsOn();
+    else if (b.dataset.al === 'off') { await alertsOff(); toast('Nudge alerts off'); }
+    else openAlertsHow(st);
+    fillAlertRow(box); fillAlerts();
+  };
+}
+function openAlertsHow(st) {
+  const finish = 'Open FREE? from your home screen, log in, then tap <b>Turn on</b>';
+  const steps = {
+    'open-safari': ['Tap <b>⋯</b> (or the share button) and pick <b>Open in Safari</b>', 'In Safari tap Share <b>⬆️</b> → <b>Add to Home Screen</b>', finish],
+    'add-home': ['Tap Share <b>⬆️</b> at the bottom of Safari', 'Pick <b>Add to Home Screen</b>', finish],
+    'open-browser': ['Tap <b>⋯</b> and pick <b>Open in browser</b>', 'Log in, then tap <b>Turn on</b>'],
+    'old-ios': ['Update your iPhone: Settings → General → Software Update', 'Then come back and tap <b>Turn on</b>'],
+    denied: ['Open your phone’s <b>Settings</b>', 'Find FREE? (or your browser) → <b>Notifications</b> → allow', 'Come back and tap <b>Turn on</b>'],
+  }[st] || ['This browser can’t do alerts — try Safari on iPhone or Chrome on Android'];
+  openSheet(`<div class="center-s"><div class="join-emo">🔔</div><h2 class="sheet-h">Get nudge alerts</h2>
+    <p class="muted">You only get one when a mate nudges you to answer a plan.</p>
+    <ol class="steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol><button class="btn big" data-act="close">Got it</button></div>`);
 }
 const fewNames = (a) => (a.length <= 4 ? a.join(', ') : `${a.slice(0, 3).join(', ')} +${a.length - 3}`);
 async function fillPlans(animate) {
   try {
-    const plans = await B.allPlans();
+    const box0 = $('#myplans');
+    if (!CREW) { if (box0) box0.innerHTML = ''; return; }
+    const plans = await B.allPlans(CREW.id);
     const box = $('#myplans');
     if (!box) return;
     const today = londonToday();
@@ -384,7 +665,7 @@ async function fillPlans(animate) {
 function renderCreate() {
   stopHomeWatch();
   const today = londonToday();
-  const st = { emoji: '🍻', accent: 'volt', style: 'parts', start: today, end: addDays(today, 13) };
+  const st = { emoji: '🍻', accent: 'volt', style: 'parts', start: today, end: addDays(today, 13), crew: CREW?.id || null };
   setAccent(st.accent);
   app.innerHTML = `<div class="screen create">
     <header class="bar"><button class="icon" data-act="back" aria-label="Back">‹</button><b>New plan</b><span></span></header>
@@ -403,6 +684,7 @@ function renderCreate() {
         <label id="toLbl">To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
       </div>
       <div class="range-txt" id="rangeTxt"></div>
+      ${CREWS.length > 1 ? `<div class="lbl">Crew</div><div class="seg crew-seg" id="crewSeg">${CREWS.map((c) => `<button type="button" data-crew="${esc(c.id)}" class="${c.id === st.crew ? 'on' : ''}">${esc(c.name)}</button>`).join('')}</div>` : ''}
       <div id="slotsBox"><div class="lbl">Slots</div>
       <div class="seg" id="style"><button type="button" data-s="parts" class="on">Day · Aft · Eve · Late</button><button type="button" data-s="hourly">Hourly</button></div></div>
       <div class="err"></div>
@@ -429,6 +711,7 @@ function renderCreate() {
       else if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
       rangeTxt();
     }
+    if (t.dataset.crew) { st.crew = t.dataset.crew; $$('#crewSeg button').forEach((b) => b.classList.toggle('on', b === t)); }
     if (t.dataset.s) { st.style = t.dataset.s; $$('#style button').forEach((b) => b.classList.toggle('on', b === t)); }
   };
   $('#emoIn').oninput = (e) => {
@@ -454,7 +737,12 @@ function renderCreate() {
       const btn = $('button[type=submit]', f);
       btn.disabled = true;
       try {
-        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style });
+        let crewId = st.crew;
+        if (!crewId) { await loadCrews().catch(() => {}); crewId = CREW?.id; }
+        // First plan and no crew yet: make one for them (they can rename it and invite people).
+        if (!crewId) { crewId = await B.createCrew(`${(ME?.name || 'My').split(' ')[0]}’s crew`); await loadCrews(); }
+        pickCrew(crewId);
+        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style, crew_id: crewId });
         history.pushState({}, '', link(`/p/${id}`));
         await openPlan(id);
         openShare(true);
@@ -481,9 +769,10 @@ function renderJoinScreen(meta) {
   app.innerHTML = `<div class="screen join">
     <div class="join-glow"></div>
     <div class="join-hero"><div class="join-emo">${esc(meta.emoji)}</div><h1>${esc(meta.name)}</h1>
-    <p class="muted">${meta.locked ? `🔒 ${esc(meta.locked.when)}` : `${meta.creator_name ? `${esc(meta.creator_name)} · ` : ''}${esc(fmtRange(meta.start_date, meta.end_date))}`}</p></div>
+    <p class="muted">${meta.locked ? `🔒 ${esc(meta.locked.when)}` : `${meta.creator_name ? `${esc(meta.creator_name)} · ` : ''}${esc(fmtRange(meta.start_date, meta.end_date))}`}</p>
+    ${meta.crew_name ? `<p class="muted small">👥 ${esc(meta.crew_name)}</p>` : ''}</div>
     <div class="authbox"></div>${footer}</div>`;
-  if (B) bindAuth($('.authbox'), {}, () => openPlan(meta.id));
+  if (B) bindAuth($('.authbox'), {}, async () => { await B.joinPlanCrew(meta.id).catch(() => {}); openPlan(meta.id); });
   else $('.authbox').innerHTML = authFormHTML('signup');
 }
 async function renderJoin(id) {
@@ -491,9 +780,9 @@ async function renderJoin(id) {
   if (!meta) return renderNotFound();
   renderJoinScreen(meta);
 }
-function renderNotFound() {
+function renderNotFound(title = 'Plan not found', sub = 'The link might be wrong.') {
   setAccent('volt');
-  app.innerHTML = `<div class="screen center"><div class="join-emo">🫥</div><h1>Plan not found</h1><p class="muted">The link might be wrong.</p><button class="btn" data-act="home">Make your own</button>${footer}</div>`;
+  app.innerHTML = `<div class="screen center"><div class="join-emo">🫥</div><h1>${esc(title)}</h1><p class="muted">${esc(sub)}</p><button class="btn" data-act="home">Go home</button>${footer}</div>`;
   app.onclick = (e) => { if (e.target.closest('[data-act=home]')) go('/'); };
 }
 
@@ -509,7 +798,12 @@ async function openPlan(id) {
     const data = await B.load(id);
     clearTimeout(slow);
     if (planId !== id) return;
-    if (!data) return renderNotFound();
+    if (!data) {
+      // Not in your crews: offer to join the plan's crew (the link is the invite).
+      const meta = await B.planMeta(id).catch(() => null);
+      if (planId !== id) return;
+      return meta ? renderPlanGate(meta) : renderNotFound();
+    }
     applyData(data, true);
     renderPlanShell();
     loadAvatars().then(() => { if (planId === id) scheduleRender(); });
@@ -524,6 +818,21 @@ async function openPlan(id) {
     unwatch = () => { u0?.(); clearInterval(poll); document.removeEventListener('visibilitychange', vis); };
   } catch (e) { clearTimeout(slow); fail(e); }
 }
+function renderPlanGate(meta) {
+  setAccent(meta.accent);
+  const crew = meta.crew_name || 'the crew';
+  app.innerHTML = `<div class="screen center gate"><div class="join-emo">${esc(meta.emoji)}</div><h1>${esc(meta.name)}</h1>
+    <p class="muted">This plan’s in 👥 <b>${esc(crew)}</b>. Join the crew to see it.</p>
+    <button class="btn big" data-act="joinGate">Join ${esc(crew)} 👊</button><button class="link" data-act="home">Not now</button>${footer}</div>`;
+  app.onclick = async (e) => {
+    const b = e.target.closest('[data-act]'), a = b?.dataset.act;
+    if (a === 'home') go('/');
+    if (a === 'joinGate') {
+      b.disabled = true;
+      try { ls.set('crew', await B.joinPlanCrew(meta.id)); crewsLoaded = false; openPlan(meta.id); } catch (er) { b.disabled = false; fail(er); }
+    }
+  };
+}
 async function reload() {
   if (!planId) return;
   try { const d = await B.load(planId); if (d && d.plan.id === planId) { applyData(d); scheduleRender(); } } catch (e) { console.error(e); }
@@ -531,6 +840,7 @@ async function reload() {
 function applyData(d, first = false) {
   const wasLocked = P?.plan.locked?.locked_at;
   P = d;
+  if (first && P.crew?.id) ls.set('crew', P.crew.id);
   const mine = P.members.find((m) => m.user_id === ME.id);
   if (first || (!dirty && !painting)) mySlots = { ...(mine?.slots || {}) };
   setAccent(P.plan.accent);
@@ -553,6 +863,8 @@ document.addEventListener('focusout', () => setTimeout(flushRender, 60));
 
 // ---------- plan: maths ----------
 const isCreator = () => P && ME && P.plan.creator === ME.id;
+// The plan's maker or an admin of its crew: can lock, star, tidy ideas and delete.
+const isBoss = () => isCreator() || P?.crew?.role === 'admin';
 const me = () => P.members.find((m) => m.user_id === ME.id);
 // Say you can't make it (everyone sees), or take it back.
 async function setDeclined(v) {
@@ -703,7 +1015,7 @@ function overviewHTML() {
     const s = slots[0], top = ideas[0] && ideas[0].v.score > 0 ? ideas[0] : null;
     const next = slots.slice(1, 3).map((x) => `${slotLabel(x.key)} (${x.free.length})`).join(' · ');
     rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} in${s.maybe.length ? ` · ${s.maybe.length} maybe` : ''}</small>${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
-      ${isCreator() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : avStack(s.free, 3, 'xs')}</div>`);
+      ${isBoss() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : avStack(s.free, 3, 'xs')}</div>`);
   } else {
     rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>No best time yet</b><small>Tap when you’re free below</small></span></div>`);
   }
@@ -899,7 +1211,7 @@ function ideaCard(i, ix) {
       <div class="idea-main"><h3>${esc(i.title)}</h3>
         <div class="idea-by">${av(author, 0, 'xs')}<span>Suggested by <b>${mine ? 'you' : esc(author.name.split(' ')[0])}</b></span></div>
         <div class="tags">${place}${i.cost ? `<span class="tag">${costTxt(i.cost)}</span>` : ''}${i.slot_key ? `<span class="tag">📅 ${esc(slotLabel(i.slot_key))}</span>` : ''}</div></div>
-      ${mine || isCreator() ? `<button class="icon sm" data-act="editIdea" data-id="${i.id}" aria-label="Edit">⋯</button>` : ''}
+      ${mine || isBoss() ? `<button class="icon sm" data-act="editIdea" data-id="${i.id}" aria-label="Edit">⋯</button>` : ''}
     </div>
     <div class="votes">${btn(2, '🔥', v.fire)}${btn(1, '👍', v.up)}${btn(-1, '👎', v.down)}
       <button class="vote cm ${open ? 'on' : ''}" data-act="cm" data-id="${i.id}">💬<b data-tk="c${i.id}">${cmts.length}</b></button></div>
@@ -984,7 +1296,7 @@ function bestCard({ s, idea }, ix) {
   const must = (P.plan.must_come || []).filter((u) => !s.free.concat(s.maybe).some((m) => m.user_id === u));
   const title = idea ? idea.title : P.plan.name;
   const emo = idea?.emoji || P.plan.emoji;
-  const lockBtn = isCreator() ? `<button class="btn ${ix ? 'sm ghost' : ''}" data-act="lock" data-k="${s.key}" data-idea="${idea?.id || ''}">${ix ? 'Lock 🔒' : 'Lock it in 🔒'}</button>` : '';
+  const lockBtn = isBoss() ? `<button class="btn ${ix ? 'sm ghost' : ''}" data-act="lock" data-k="${s.key}" data-idea="${idea?.id || ''}">${ix ? 'Lock 🔒' : 'Lock it in 🔒'}</button>` : '';
   if (ix) return `<div class="backup" style="--i:${ix}"><span class="bk-emo">${esc(emo)}</span><span class="bk-main"><b>${esc(title)}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in</small></span>${lockBtn || avStack(s.free, 3, 'xs')}</div>`;
   return `<div class="best">
     <div class="best-tag">🔥 Best plan</div>
@@ -1002,7 +1314,7 @@ function waitHTML() {
   const out = P.members.filter((m) => m.declined);
   const outLine = out.length ? `<div class="wait out"><span>Can’t make it: <b>${esc(names(out))}</b> ❌</span></div>` : '';
   if (!w.length) return (P.members.length > 1 ? `<div class="wait ok">${me() && !me().done && !me().declined ? 'Everyone else has answered ✅' : out.length ? 'Everyone’s answered ✅' : 'Everyone’s in ✅'}</div>` : '') + outLine;
-  return `<div class="wait"><span>Waiting on <b>${esc(names(w))}</b> 👀</span><button class="chip acc" data-act="nudge">Copy nudge</button></div>` + outLine;
+  return `<div class="wait"><span>Waiting on <b>${esc(names(w))}</b> 👀</span><button class="chip acc" data-act="nudge">Nudge 🔔</button></div>` + outLine;
 }
 function squadHTML() {
   const must = new Set(P.plan.must_come || []);
@@ -1013,13 +1325,14 @@ function squadHTML() {
   return `<div class="sec">Squad · ${P.members.length} <span class="sq-c">✅ ${nIn} · ⏳ ${P.members.length - nIn - nOut} · ❌ ${nOut}</span></div><div class="squad">
     ${rows.map((m, i) => `<div class="mrow ${m.declined ? 'out' : ''}" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : m.declined ? '<small>Can’t make it</small>' : ''}</span>
       <span class="m-st">${m.declined ? '❌' : m.done ? '✅' : '⏳'}</span>
-      ${isCreator() ? `<button class="star ${must.has(m.user_id) ? 'on' : ''}" data-act="star" data-u="${m.user_id}" aria-label="Must come">★</button>` : must.has(m.user_id) ? '<span class="star on">★</span>' : ''}</div>`).join('')}
-    ${isCreator() ? `<div class="expect">${ghosts.map((n) => `<span class="tag">${esc(n)} <button data-act="unexpect" data-n="${esc(n)}" aria-label="Remove">✕</button></span>`).join('')}
+      ${isBoss() ? `<button class="star ${must.has(m.user_id) ? 'on' : ''}" data-act="star" data-u="${m.user_id}" aria-label="Must come">★</button>` : must.has(m.user_id) ? '<span class="star on">★</span>' : ''}</div>`).join('')}
+    ${isBoss() ? `<div class="expect">${ghosts.map((n) => `<span class="tag">${esc(n)} <button data-act="unexpect" data-n="${esc(n)}" aria-label="Remove">✕</button></span>`).join('')}
       <form class="cm-form" id="expectForm"><input class="in" name="n" maxlength="20" placeholder="Add someone you’re waiting on" autocomplete="off"><button class="send" aria-label="Add">＋</button></form>
       <p class="muted small">★ = must come. Best times rank around them.</p></div>` : ''}
   </div>
   <button class="btn ghost" data-act="share">🔗 Share plan link</button>
-  ${isCreator() ? '<button class="link del-plan" data-act="removePlan">Delete this plan</button>' : declineBtn()}`;
+  ${isCreator() ? '' : declineBtn()}
+  ${isBoss() ? `<button class="link del-plan" data-act="removePlan">Delete this plan${isCreator() ? '' : ' (admin)'}</button>` : ''}`;
 }
 function declineBtn() {
   return me()?.declined ? '<button class="link" data-act="undecline">I can make it after all 👊</button>'
@@ -1033,13 +1346,13 @@ function openDeleteAccount() {
     <button class="btn ghost" data-act="close">Keep it</button></div>`, (s, close) => {
     $('[data-yes]', s).onclick = async (ev) => {
       const b = ev.currentTarget; b.disabled = true;
-      try { const id = ME.id; await B.deleteMe(); AV.delete(id); ME = null; close(); renderHome(); toast('Account deleted 👋'); }
+      try { const id = ME.id; await alertsOff(); await B.deleteMe(); CREWS = []; CREW = null; crewsLoaded = false; AV.delete(id); ME = null; close(); renderHome(); toast('Account deleted 👋'); }
       catch (er) { b.disabled = false; console.error(er); toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t work — try again'); }
     };
   });
 }
 function openRemovePlan() {
-  const del = isCreator(), name = P.plan.name;
+  const del = isBoss(), name = P.plan.name;
   openSheet(`<div class="center-s"><div class="join-emo">${del ? '🗑️' : '👋'}</div>
     <h2 class="sheet-h">${del ? 'Delete' : 'Leave'} “${esc(name)}”?</h2>
     <p class="muted">${del ? 'Gone for everyone: times, ideas, the lot. Can’t undo.' : 'It moves off your plans. Tap a time on it to rejoin.'}</p>
@@ -1085,7 +1398,7 @@ function lockedHTML() {
       <button class="btn ghost" data-act="copyMsg">💬 Copy message</button>
     </div>
     <a class="link small" href="${esc(gcal)}" rel="noopener">Using Google Calendar? Tap here</a>
-    ${isCreator() ? `<button class="link small dim" data-act="unlock">Unlock plan</button>` : ''}
+    ${isBoss() ? `<button class="link small dim" data-act="unlock">Unlock plan</button>` : ''}
   </div>` + squadHTML();
 }
 function lockedMessage() {
@@ -1275,11 +1588,7 @@ function bindPlanEvents() {
         await B.react(planId, c, em, on);
       }
       else if (a === 'delc') { P.comments = P.comments.filter((c) => c.id !== t.dataset.c); renderPlan(); await B.deleteComment(t.dataset.c); }
-      else if (a === 'nudge') {
-        const w = waitingOn();
-        const msg = NUDGES[(Math.random() * NUDGES.length) | 0].replace('{names}', names(w)).replace('{plan}', `${P.plan.emoji} ${P.plan.name}`).replace('{link}', absLink(`/p/${planId}`));
-        copy(msg, 'Nudge copied 😈 paste it in the chat');
-      }
+      else if (a === 'nudge') doNudge(t);
       else if (a === 'star') {
         const u = t.dataset.u; const set = new Set(P.plan.must_come || []);
         set.has(u) ? set.delete(u) : set.add(u);
@@ -1326,6 +1635,29 @@ function bindPlanEvents() {
     }
   };
   app.onkeydown = (e) => { if (e.target.id === 'note' && e.key === 'Enter') e.target.blur(); };
+}
+// Nudge everyone who hasn't answered: a ping for those with alerts on, a message to copy for the rest.
+const nameList = (arr) => names(arr.map((n) => ({ name: n })));
+async function doNudge(btn) {
+  const w = waitingOn();
+  if (!w.length) return;
+  btn.disabled = true;
+  let r = null;
+  try { r = await B.nudge(planId); } catch (e) { console.error(e); }
+  btn.disabled = false;
+  if (!r) r = { pushed: [], recent: [], nopush: w.map((m) => m.name), failed: true };
+  if (r.pushed.length && !r.nopush.length && !r.recent.length) { toast(`🔔 Nudged ${nameList(r.pushed)}`); buzz(12); return; }
+  const chase = r.nopush.length ? r.nopush : r.pushed.length ? [] : r.recent;
+  const msg = NUDGES[(Math.random() * NUDGES.length) | 0].replace('{names}', nameList(chase)).replace('{plan}', `${P.plan.emoji} ${P.plan.name}`).replace('{link}', absLink(`/p/${planId}`));
+  const lines = [];
+  if (r.pushed.length) lines.push(`<p>🔔 Pinged <b>${esc(nameList(r.pushed))}</b></p>`);
+  if (r.recent.length) lines.push(`<p class="muted">⏳ ${esc(nameList(r.recent))} ${r.recent.length === 1 ? 'was' : 'were'} nudged in the last 3 hours</p>`);
+  if (r.nopush.length && !r.failed) lines.push(`<p class="muted"><b>${esc(nameList(r.nopush))}</b> ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on</p>`);
+  openSheet(`<div class="center-s"><div class="join-emo">👀</div><h2 class="sheet-h">Nudge</h2>${lines.join('')}
+    ${chase.length ? `<p class="muted small">Send this in the group chat:</p><div class="nudge-msg">${esc(msg)}</div><button class="btn big" data-cp>Copy message</button>`
+      : '<button class="btn big" data-act="close">Nice</button>'}</div>`, (s) => {
+    $('[data-cp]', s)?.addEventListener('click', () => copy(msg, 'Copied 😈 paste it in the chat'));
+  });
 }
 function openAddSlot() {
   const today = londonToday();
