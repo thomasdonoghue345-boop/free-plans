@@ -56,6 +56,18 @@ async function supabaseBackend(cfg) {
     async rename(name) {
       need(); ok(await sb.from('profiles').update({ name }).eq('id', cur.id)); cur = { ...cur, name };
     },
+    async allPlans() {
+      need();
+      const rows = ok(await sb.from('plans').select('*, members(user_id)').order('created_at', { ascending: false }).limit(100));
+      return rows.map(({ members, ...p }) => ({ ...p, count: members.length, mine: p.creator === cur.id || members.some((m) => m.user_id === cur.id) }));
+    },
+    watchPlans(cb) {
+      const ch = sb.channel('home-' + Math.random().toString(36).slice(2));
+      ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans' }, cb);
+      for (const ev of ['INSERT', 'DELETE']) ch.on('postgres_changes', { event: ev, schema: 'public', table: 'members' }, cb);
+      ch.subscribe();
+      return () => sb.removeChannel(ch);
+    },
     async myPlans() {
       need();
       const rows = ok(await sb.from('members').select('plan:plans(*)').eq('user_id', cur.id));
@@ -171,6 +183,14 @@ function demoBackend() {
     },
     async signOut() { localStorage.removeItem(KM); cur = null; },
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
+    async allPlans() {
+      need();
+      return clone(db.plans.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map((p) => {
+        const ms = db.members.filter((m) => m.plan_id === p.id);
+        return { ...p, count: ms.length, mine: p.creator === cur.id || ms.some((m) => m.user_id === cur.id) };
+      }));
+    },
+    watchPlans(cb) { subs.add(cb); return () => subs.delete(cb); },
     async myPlans() {
       need();
       const ids = new Set(db.members.filter((m) => m.user_id === cur.id).map((m) => m.plan_id));

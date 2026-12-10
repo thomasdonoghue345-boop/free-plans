@@ -330,3 +330,5 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .btn.undo { flex: none; width: auto; padding: 0 18px; background: var(--card2); color: var(--ink); border: 1px solid var(--line); box-shadow: none; font-size: 15px; }
 .btn.undo[hidden] { display: none; }
 #grid.painting .cell { transform: scale(.97); }
+.plan-row.still { animation: none; }
+.home-hint { text-align: center; margin-top: 18px; }
