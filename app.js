@@ -1,0 +1,1099 @@
+import { CONFIG } from './config.js';
+import { createBackend, isDemo } from './db.js';
+import {
+  PARTS, HOURS, dateRange, addDays, londonToday, slotInfo, slotStart, slotLabel, slotWhen,
+  fmtDay, fmtTime, dayParts,
+} from './shared.js';
+
+// ---------- constants & tiny helpers ----------
+const ACCENTS = { volt: '#D4FF3A', pink: '#FF3D8B', ice: '#3DDCFF', flame: '#FF6B2C', violet: '#A77BFF' };
+const PLAN_EMOJIS = ['🍻', '🎉', '🍕', '🎳', '🎬', '🕺', '🏖️', '⚽', '🎮', '🍔', '☕', '🏕️', '🍣', '🎤', '🛍️', '🚗'];
+const IDEA_EMOJIS = ['🎳', '🍻', '🍕', '🎬', '🕺', '🍔', '🎤', '⛳', '🏖️', '🎮', '🍣', '🌮', '🛼', '🧗', '♨️', '🎯'];
+const REACTS = ['😂', '🔥', '💀', '❤️', '👀'];
+const NUDGES = [
+  '{names} 👀 we’re all waiting on you. Tap when you’re free for {plan} → {link}',
+  'Oi {names}. 30 seconds. That’s all it takes. {plan} → {link}',
+  '{names} you’re holding up {plan} and everyone knows it 😤 {link}',
+  'Breaking: {names} still hasn’t said when they’re free. Sources say it takes 2 taps. {link}',
+  '{names} if you don’t fill this in we’re picking a time you can’t do 🙃 {plan} → {link}',
+];
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = $('#app');
+const demo = isDemo();
+const link = (p) => p + (demo ? '?demo' : '');
+const absLink = (p) => location.origin + link(p);
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem('free_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('free_' + k, JSON.stringify(v)); } catch {} },
+};
+const buzz = (n = 8) => { try { navigator.vibrate?.(n); } catch {} };
+
+function initials(name) {
+  const w = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  return ((w[0]?.[0] || '?') + (w[1]?.[0] || '')).toUpperCase();
+}
+function hue(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function av(m, i = 0, size = '') {
+  return `<span class="av ${size}" style="--hu:${hue(m.user_id || m.id)};--i:${i}" title="${esc(m.name)}">${esc(initials(m.name))}</span>`;
+}
+function avStack(list, max = 6, size = '') {
+  const shown = list.slice(0, max).map((m, i) => av(m, i, size)).join('');
+  const more = list.length > max ? `<span class="av more ${size}" style="--i:${max}">+${list.length - max}</span>` : '';
+  return `<span class="avs">${shown}${more}</span>`;
+}
+function hexRgb(h) { const n = parseInt(h.slice(1), 16); return `${n >> 16},${(n >> 8) & 255},${n & 255}`; }
+function setAccent(key) {
+  const hex = ACCENTS[key] || ACCENTS.volt;
+  document.documentElement.style.setProperty('--ac', hex);
+  document.documentElement.style.setProperty('--acr', hexRgb(hex));
+  $('meta[name=theme-color]')?.setAttribute('content', '#000000');
+}
+const names = (list) => {
+  const n = list.map((m) => m.name.split(' ')[0]);
+  return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} & ${n[n.length - 1]}`;
+};
+
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.append(t);
+  requestAnimationFrame(() => t.classList.add('in'));
+  setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 300); }, 2200);
+}
+async function copy(text, msg = 'Copied ✓') {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {}
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.append(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+  }
+  ok ? toast(msg) : openSheet(`<h2 class="sheet-h">Copy this</h2><textarea class="in" rows="5" readonly>${esc(text)}</textarea>`);
+  buzz(10);
+  return ok;
+}
+async function shareLink(url, text) {
+  if (navigator.share) {
+    try { await navigator.share({ title: text, text, url }); return; } catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  copy(url, 'Link copied 🔗 paste it in the chat');
+}
+const fail = (e) => { console.error(e); toast(e?.message?.includes('fetch') ? 'No signal? Try again' : 'Didn’t save — try again'); };
+
+// ---------- sheets ----------
+function openSheet(html, onMount) {
+  const w = document.createElement('div');
+  w.className = 'sheet-wrap';
+  w.innerHTML = `<div class="sheet-bg"></div><div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
+  document.body.append(w);
+  document.body.classList.add('locked-scroll');
+  requestAnimationFrame(() => w.classList.add('in'));
+  const close = () => {
+    w.classList.remove('in');
+    document.body.classList.remove('locked-scroll');
+    setTimeout(() => w.remove(), 250);
+    flushRender();
+  };
+  w.querySelector('.sheet-bg').onclick = close;
+  w.addEventListener('click', (e) => { if (e.target.closest('[data-act=close]')) close(); });
+  onMount?.(w.querySelector('.sheet'), close);
+  return close;
+}
+
+// ---------- confetti ----------
+function confetti() {
+  if (reduced) return;
+  const c = document.createElement('canvas');
+  c.className = 'confetti';
+  document.body.append(c);
+  const ctx = c.getContext('2d');
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  c.width = innerWidth * dpr; c.height = innerHeight * dpr; ctx.scale(dpr, dpr);
+  const cols = [getComputedStyle(document.documentElement).getPropertyValue('--ac').trim() || '#D4FF3A', '#ffffff', '#FF3D8B', '#3DDCFF', '#FFD23F'];
+  const ps = Array.from({ length: 170 }, () => ({
+    x: innerWidth / 2 + (Math.random() - 0.5) * 80, y: innerHeight * 0.42,
+    vx: (Math.random() - 0.5) * 16, vy: -Math.random() * 17 - 5, r: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 0.4, w: 6 + Math.random() * 7, h: 9 + Math.random() * 9,
+    c: cols[(Math.random() * cols.length) | 0],
+  }));
+  const t0 = performance.now();
+  (function f(t) {
+    const k = (t - t0) / 2600;
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of ps) {
+      p.vy += 0.42; p.vx *= 0.985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.globalAlpha = Math.max(0, 1 - k * k); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h * Math.abs(Math.cos(p.r * 2))); ctx.restore();
+    }
+    k < 1 ? requestAnimationFrame(f) : c.remove();
+  })(t0);
+  buzz([20, 40, 20]);
+}
+
+// ---------- state ----------
+let B = null, ME = null;
+let P = null, planId = null, unwatch = null;
+let tab = 'when';
+let mySlots = {}, dirty = false, saveTimer = null;
+let hourDay = null;
+const openComments = new Set();
+let painting = null, pendingRender = false, cdTimer = null;
+let prevNums = {};
+
+const hasStoredSession = () => { try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k) || k === 'free_demo_me'); } catch { return false; } };
+const footer = `<footer class="foot">built with Claude ✦</footer>`;
+
+// ---------- routing ----------
+function parseRoute() {
+  const m = location.pathname.match(/^\/p\/([A-Za-z0-9]{4,16})\/?$/);
+  return m ? { name: 'plan', id: m[1] } : { name: 'home' };
+}
+function go(path) { history.pushState({}, '', link(path)); route(); window.scrollTo(0, 0); }
+addEventListener('popstate', () => route());
+
+function route() {
+  const r = parseRoute();
+  if (r.name !== 'plan' || r.id !== planId) leavePlan();
+  if (!B) return;
+  if (r.name === 'plan') return ME ? openPlan(r.id) : renderJoin(r.id);
+  renderHome();
+}
+
+function leavePlan() {
+  unwatch?.(); unwatch = null; P = null; planId = null; dirty = false; mySlots = {};
+  clearInterval(cdTimer); openComments.clear(); hourDay = null; tab = 'when';
+}
+
+// ---------- boot ----------
+(async () => {
+  const r = parseRoute();
+  const meta = window.__META;
+  // Instant first paint for friends opening a link: show the plan's join screen before anything loads.
+  if (r.name === 'plan' && meta?.id === r.id && !hasStoredSession()) renderJoinScreen(meta);
+  try { B = await createBackend(CONFIG); } catch (e) { console.error(e); B = null; }
+  if (!B) return renderNoStorage();
+  ME = B.me();
+  route();
+})();
+
+function renderNoStorage() {
+  setAccent('volt');
+  app.innerHTML = `<div class="screen center">
+    <div class="logo big">FREE<span>?</span></div>
+    <div class="card warn"><h2>Shared storage isn’t connected</h2>
+    <p>This copy of FREE? has no database, so nothing anyone taps would be shared. Add your Supabase URL and anon key to <code>config.js</code> and redeploy.</p>
+    <a class="btn ghost" href="/?demo">Try the one-phone demo</a></div>${footer}</div>`;
+}
+
+// ---------- auth form ----------
+function authFormHTML(mode, opts = {}) {
+  const signup = mode === 'signup';
+  return `<form class="auth" data-mode="${mode}" novalidate>
+    ${signup ? `<label class="lbl" for="au-name">${opts.nameLabel || 'What’s your name?'}</label>
+    <input id="au-name" class="in huge" name="name" maxlength="20" autocomplete="given-name" placeholder="Your name" enterkeyhint="next" required>` : `<h2 class="sheet-h">Welcome back 👋</h2>`}
+    <div class="more ${signup && !opts.open ? 'collapsed' : ''}">
+      <input class="in" name="email" type="email" autocomplete="email" inputmode="email" placeholder="Email" required>
+      <input class="in" name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="6" placeholder="${signup ? 'Make a password (6+)' : 'Password'}" required>
+    </div>
+    <div class="err" aria-live="polite"></div>
+    <button class="btn big" type="submit">${signup ? (opts.cta || 'I’m in 👊') : 'Log in'}</button>
+    <button class="link" type="button" data-swap>${signup ? 'Got an account? Log in' : 'New here? Make an account'}</button>
+  </form>`;
+}
+function bindAuth(root, opts, onDone) {
+  const mount = (mode) => {
+    root.innerHTML = authFormHTML(mode, opts);
+    const f = $('form', root);
+    const more = $('.more', f);
+    const nm = f.name;
+    nm?.addEventListener('input', () => { if (nm.value.trim()) more.classList.remove('collapsed'); });
+    $('[data-swap]', f).onclick = () => mount(mode === 'signup' ? 'login' : 'signup');
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('.err', f);
+      const name = nm?.value.trim();
+      const email = f.email.value.trim(), password = f.password.value;
+      err.textContent = '';
+      if (mode === 'signup' && !name) { nm.focus(); return; }
+      if (more.classList.contains('collapsed')) { more.classList.remove('collapsed'); f.email.focus(); return; }
+      if (!/^\S+@\S+\.\S+$/.test(email)) { err.textContent = 'That email doesn’t look right'; f.email.focus(); return; }
+      if (password.length < 6) { err.textContent = 'Password needs 6+ characters'; f.password.focus(); return; }
+      const btn = $('button[type=submit]', f);
+      btn.disabled = true; btn.classList.add('busy');
+      try {
+        const r = mode === 'signup' ? await B.signUp(name, email, password) : await B.signIn(email, password);
+        if (r?.confirm) { err.textContent = 'Check your email to confirm, then log in here.'; mount('login'); $('.err', root).textContent = 'Check your email to confirm, then log in.'; return; }
+        ME = B.me(); onDone();
+      } catch (e2) {
+        const m = String(e2?.message || '');
+        err.textContent = /registered|exists/i.test(m) ? 'That email already has an account — log in instead'
+          : /invalid login/i.test(m) ? 'Wrong email or password' : /fetch|network/i.test(m) ? 'No connection — try again' : m || 'Something went wrong';
+      } finally { btn.disabled = false; btn.classList.remove('busy'); }
+    };
+  };
+  mount(opts.mode || 'signup');
+}
+
+// ---------- home ----------
+function heroGrid() {
+  const heat = [0.1, 0.3, 0.2, 0.05, 0.4, 0.7, 0.35, 0.15, 0.2, 0.55, 1, 0.6, 0.1, 0.25, 0.8, 0.45, 0.05, 0.15, 0.4, 0.2, 0.3, 0.6, 0.9, 0.5, 0.1, 0.2, 0.35, 0.15];
+  return `<div class="hero-grid" aria-hidden="true">${heat.map((h, i) => `<i style="--h:${h};--d:${(i % 7) * 70 + Math.floor(i / 7) * 40}ms" class="${h === 1 ? 'top' : ''}">${h === 1 ? '🔥' : ''}</i>`).join('')}</div>`;
+}
+async function renderHome() {
+  setAccent('volt');
+  document.title = 'FREE?';
+  app.innerHTML = `<div class="screen home">
+    <header class="home-top"><div class="logo">FREE<span>?</span></div>
+      ${ME ? `<button class="chip" data-act="me">${av({ user_id: ME.id, name: ME.name }, 0, 'sm')} ${esc(ME.name)}</button>` : `<button class="chip" data-act="login">Log in</button>`}</header>
+    <section class="home-hero">${heroGrid()}<h1>When’s everyone free?</h1></section>
+    <button class="btn big" data-act="new">Start a plan ⚡</button>
+    <div id="myplans" class="plans"></div>
+    ${footer}</div>`;
+  app.onclick = async (e) => {
+    const a = e.target.closest('[data-act]')?.dataset.act;
+    if (a === 'new') renderCreate();
+    if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
+    if (a === 'me') openSheet(`<h2 class="sheet-h">${esc(ME.name)}</h2>
+      <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}"><button class="btn">Change name</button></form>
+      <button class="btn ghost" data-out>Log out</button>`, (s, close) => {
+      $('#rn', s).onsubmit = async (ev) => { ev.preventDefault(); const n = ev.target.n.value.trim(); if (!n) return; try { await B.rename(n); ME = B.me(); close(); renderHome(); } catch (er) { fail(er); } };
+      $('[data-out]', s).onclick = async () => { await B.signOut(); ME = null; close(); renderHome(); };
+    });
+    const card = e.target.closest('[data-plan]');
+    if (card) go(`/p/${card.dataset.plan}`);
+  };
+  if (!ME) return;
+  try {
+    const plans = await B.myPlans();
+    const box = $('#myplans');
+    if (!box || !plans.length) return;
+    box.innerHTML = `<h2 class="sec">Your plans</h2>` + plans.map((p, i) => `
+      <button class="plan-row" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
+        <span class="pr-emo">${esc(p.emoji)}</span>
+        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtDay(p.start_date))} – ${esc(fmtDay(p.end_date))}`}</small></span>
+        <span class="pr-go">›</span></button>`).join('');
+  } catch (e) { console.error(e); }
+}
+
+// ---------- create ----------
+function renderCreate() {
+  const today = londonToday();
+  const st = { emoji: '🍻', accent: 'volt', style: 'parts', start: today, end: addDays(today, 13) };
+  setAccent(st.accent);
+  app.innerHTML = `<div class="screen create">
+    <header class="bar"><button class="icon" data-act="back" aria-label="Back">‹</button><b>New plan</b><span></span></header>
+    <form id="cf" class="form" novalidate>
+      <div class="name-row"><button type="button" class="emo-big" id="emoBtn">${st.emoji}</button>
+        <input class="in huge" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required></div>
+      <div class="emo-row" id="emoRow">${PLAN_EMOJIS.map((e) => `<button type="button" class="emo ${e === st.emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
+      <div class="lbl">When</div>
+      <div class="seg" id="range">
+        <button type="button" data-d="7">7 days</button><button type="button" data-d="14" class="on">14 days</button><button type="button" data-d="30">30 days</button><button type="button" data-d="x">Pick</button>
+      </div>
+      <div class="dates" id="dates" hidden>
+        <label>From<input class="in" type="date" name="start" value="${st.start}" min="${today}"></label>
+        <label>To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
+      </div>
+      <div class="range-txt" id="rangeTxt"></div>
+      <div class="lbl">Slots</div>
+      <div class="seg" id="style"><button type="button" data-s="parts" class="on">Day · Aft · Eve · Late</button><button type="button" data-s="hourly">Hourly</button></div>
+      <div class="lbl">Colour</div>
+      <div class="swatches" id="sw">${Object.entries(ACCENTS).map(([k, v]) => `<button type="button" data-a="${k}" class="${k === st.accent ? 'on' : ''}" style="--c:${v}" aria-label="${k}"></button>`).join('')}</div>
+      <div class="err"></div>
+      <button class="btn big" type="submit">Create plan →</button>
+    </form>${footer}</div>`;
+  const f = $('#cf');
+  const rangeTxt = () => { $('#rangeTxt').textContent = `${fmtDay(st.start)} → ${fmtDay(st.end)}`; };
+  rangeTxt();
+  app.onclick = (e) => {
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.dataset.act === 'back') return go('/');
+    if (t.id === 'emoBtn') { $('#emoRow').classList.toggle('open'); return; }
+    if (t.dataset.emo) { st.emoji = t.dataset.emo; $('#emoBtn').textContent = st.emoji; $$('#emoRow .emo').forEach((b) => b.classList.toggle('on', b === t)); pop(t); pop($('#emoBtn')); }
+    if (t.dataset.d) {
+      $$('#range button').forEach((b) => b.classList.toggle('on', b === t));
+      $('#dates').hidden = t.dataset.d !== 'x';
+      if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
+      rangeTxt();
+    }
+    if (t.dataset.s) { st.style = t.dataset.s; $$('#style button').forEach((b) => b.classList.toggle('on', b === t)); }
+    if (t.dataset.a) { st.accent = t.dataset.a; setAccent(st.accent); $$('#sw button').forEach((b) => b.classList.toggle('on', b === t)); pop(t); }
+  };
+  f.start.onchange = f.end.onchange = () => {
+    st.start = f.start.value || st.start; st.end = f.end.value || st.end;
+    if (st.end < st.start) st.end = st.start;
+    if (dateRange(st.start, st.end).length >= 62) st.end = addDays(st.start, 60);
+    f.end.value = st.end; rangeTxt();
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (!name) { f.name.focus(); $('.err', f).textContent = 'Give it a name'; return; }
+    const doCreate = async () => {
+      const btn = $('button[type=submit]', f);
+      btn.disabled = true;
+      try {
+        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.style });
+        history.pushState({}, '', link(`/p/${id}`));
+        await openPlan(id);
+        openShare(true);
+      } catch (er) { fail(er); btn.disabled = false; }
+    };
+    if (ME) return doCreate();
+    openSheet(`<h2 class="sheet-h">Last bit — who are you?</h2><div class="authbox"></div>`, (s, close) =>
+      bindAuth($('.authbox', s), { nameLabel: 'Your name', cta: 'Create plan →', open: true }, () => { close(); doCreate(); }));
+  };
+}
+function pop(el) { if (!el) return; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+
+// ---------- join (friend opens the link) ----------
+function renderJoinScreen(meta) {
+  setAccent(meta.accent);
+  document.title = `${meta.emoji} ${meta.name}`;
+  app.innerHTML = `<div class="screen join">
+    <div class="join-glow"></div>
+    <div class="join-hero"><div class="join-emo">${esc(meta.emoji)}</div><h1>${esc(meta.name)}</h1>
+    <p class="muted">${meta.locked ? `🔒 ${esc(meta.locked.when)}` : `${meta.creator_name ? `${esc(meta.creator_name)} · ` : ''}${esc(fmtDay(meta.start_date))} – ${esc(fmtDay(meta.end_date))}`}</p></div>
+    <div class="authbox"></div>${footer}</div>`;
+  if (B) bindAuth($('.authbox'), {}, () => openPlan(meta.id));
+  else $('.authbox').innerHTML = authFormHTML('signup');
+}
+async function renderJoin(id) {
+  const meta = window.__META?.id === id ? window.__META : await B.planMeta(id).catch(() => null);
+  if (!meta) return renderNotFound();
+  renderJoinScreen(meta);
+}
+function renderNotFound() {
+  setAccent('volt');
+  app.innerHTML = `<div class="screen center"><div class="join-emo">🫥</div><h1>Plan not found</h1><p class="muted">The link might be wrong.</p><button class="btn" data-act="home">Make your own</button>${footer}</div>`;
+  app.onclick = (e) => { if (e.target.closest('[data-act=home]')) go('/'); };
+}
+
+// ---------- plan: load & live ----------
+async function openPlan(id) {
+  if (planId !== id) {
+    leavePlan();
+    planId = id;
+    app.innerHTML = `<div class="screen center"><div class="logo pulse">FREE<span>?</span></div></div>`;
+  }
+  const slow = setTimeout(() => { if (!P) app.innerHTML = `<div class="screen center"><p class="muted">Can’t reach the server.</p><button class="btn" onclick="location.reload()">Try again</button></div>`; }, 10000);
+  try {
+    await B.join(id).catch(() => {});
+    const data = await B.load(id);
+    clearTimeout(slow);
+    if (planId !== id) return;
+    if (!data) return renderNotFound();
+    applyData(data, true);
+    renderPlanShell();
+    unwatch?.();
+    let t = null;
+    const refresh = () => { clearTimeout(t); t = setTimeout(reload, 200); };
+    unwatch = B.watch(id, refresh);
+    const poll = setInterval(() => { if (document.visibilityState === 'visible') reload(); }, 25000);
+    const vis = () => { if (document.visibilityState === 'visible') reload(); };
+    document.addEventListener('visibilitychange', vis);
+    const u0 = unwatch;
+    unwatch = () => { u0?.(); clearInterval(poll); document.removeEventListener('visibilitychange', vis); };
+  } catch (e) { clearTimeout(slow); fail(e); }
+}
+async function reload() {
+  if (!planId) return;
+  try { const d = await B.load(planId); if (d && d.plan.id === planId) { applyData(d); scheduleRender(); } } catch (e) { console.error(e); }
+}
+function applyData(d, first = false) {
+  const wasLocked = P?.plan.locked?.locked_at;
+  P = d;
+  const mine = P.members.find((m) => m.user_id === ME.id);
+  if (first || !dirty) mySlots = { ...(mine?.slots || {}) };
+  setAccent(P.plan.accent);
+  document.title = `${P.plan.emoji} ${P.plan.name}`;
+  const lk = P.plan.locked?.locked_at;
+  if (lk && ls.get('seenlock_' + planId) !== lk) {
+    ls.set('seenlock_' + planId, lk);
+    if (!first || wasLocked !== lk) setTimeout(confetti, 250);
+    if (!first) tab = 'plan';
+  }
+}
+function scheduleRender() {
+  const ae = document.activeElement;
+  const typing = ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && $('#main')?.contains(ae);
+  if (painting || typing || $('.sheet-wrap')) { pendingRender = true; return; }
+  renderPlan();
+}
+function flushRender() { if (pendingRender && P) { pendingRender = false; setTimeout(scheduleRender, 50); } }
+document.addEventListener('focusout', () => setTimeout(flushRender, 60));
+
+// ---------- plan: maths ----------
+const isCreator = () => P && ME && P.plan.creator === ME.id;
+const me = () => P.members.find((m) => m.user_id === ME.id);
+const slotsOf = (m) => (m.user_id === ME.id ? mySlots : m.slots || {});
+const memberName = (uid) => P.members.find((m) => m.user_id === uid)?.name || 'Someone';
+const days = () => dateRange(P.plan.start_date, P.plan.end_date);
+function gridKeys() {
+  return days().flatMap((d) => (P.plan.slot_style === 'hourly' ? HOURS.map((h) => `${d}|h${h}`) : PARTS.map((p) => `${d}|${p[0]}`)));
+}
+const customKeys = () => P.slots.map((s) => s.key).sort((a, b) => slotStart(a) - slotStart(b));
+function tally(k) {
+  const free = [], maybe = [];
+  for (const m of P.members) { const v = slotsOf(m)[k]; if (v === 1) free.push(m); else if (v === 2) maybe.push(m); }
+  return { free, maybe };
+}
+const heatOf = (t) => (t.free.length + 0.5 * t.maybe.length) / Math.max(1, P.members.length);
+function rankSlots() {
+  const now = Date.now();
+  const must = P.plan.must_come || [];
+  return [...gridKeys(), ...customKeys()]
+    .filter((k) => slotStart(k) + 3600e3 > now)
+    .map((k) => {
+      const t = tally(k);
+      const inIds = new Set([...t.free, ...t.maybe].map((m) => m.user_id));
+      const mc = must.filter((u) => inIds.has(u)).length;
+      return { key: k, ...t, mc, score: t.free.length + 0.5 * t.maybe.length };
+    })
+    .filter((s) => s.free.length > 0)
+    .sort((a, b) => b.mc - a.mc || b.score - a.score || slotStart(a.key) - slotStart(b.key));
+}
+function votesFor(ideaId) {
+  const vs = P.votes.filter((v) => v.idea_id === ideaId);
+  const by = (val) => vs.filter((v) => v.value === val).map((v) => ({ user_id: v.user_id, name: memberName(v.user_id) }));
+  const fire = by(2), up = by(1), down = by(-1);
+  return { fire, up, down, score: fire.length * 2 + up.length - down.length, mine: vs.find((v) => v.user_id === ME.id)?.value ?? null };
+}
+const rankIdeas = () => P.ideas.map((i) => ({ ...i, v: votesFor(i.id) }))
+  .sort((a, b) => b.v.score - a.v.score || a.created_at.localeCompare(b.created_at));
+function waitingOn() {
+  const waiting = P.members.filter((m) => !m.done && m.user_id !== ME.id);
+  const joined = new Set(P.members.map((m) => m.name.trim().split(/\s+/)[0].toLowerCase()));
+  const ghosts = (P.plan.expected || []).filter((n) => !joined.has(n.trim().split(/\s+/)[0].toLowerCase()))
+    .map((n) => ({ user_id: 'x' + n, name: n, ghost: true }));
+  return [...waiting, ...ghosts];
+}
+function hasNewIdeas() {
+  const seen = ls.get('seen_' + planId, '');
+  return [...P.ideas, ...P.comments].some((x) => x.user_id !== ME.id && x.created_at > seen);
+}
+
+// ---------- plan: shell ----------
+function renderPlanShell() {
+  app.innerHTML = `<div class="planapp">
+    <header class="ph">
+      <button class="icon" data-act="home" aria-label="Your plans">‹</button>
+      <div class="ph-t"><span class="ph-emo"></span><b class="ph-name"></b></div>
+      <button class="chip acc" data-act="share">Invite</button>
+    </header>
+    <div id="pin"></div>
+    <main id="main"></main>
+    <div id="dock"></div>
+    <nav class="tabs">
+      <button data-tab="when"><span>📅</span>When</button>
+      <button data-tab="ideas"><span>💡</span>Ideas<i class="dot"></i></button>
+      <button data-tab="plan"><span>🔥</span>Plan</button>
+    </nav></div>`;
+  bindPlanEvents();
+  renderPlan();
+}
+
+function renderPlan() {
+  if (!P || !$('#main')) return;
+  pendingRender = false;
+  $('.ph-emo').textContent = P.plan.emoji;
+  $('.ph-name').textContent = P.plan.name;
+  $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab === 'ideas') ls.set('seen_' + planId, new Date().toISOString());
+  $('.tabs .dot').classList.toggle('on', tab !== 'ideas' && hasNewIdeas());
+  $('#pin').innerHTML = tab !== 'plan' ? pinHTML() : '';
+  const main = $('#main');
+  main.className = `tab-${tab}`;
+  main.innerHTML = (tab === 'when' ? whenHTML() : tab === 'ideas' ? ideasHTML() : planHTML()) + footer;
+  $('#dock').innerHTML = tab === 'when' ? dockHTML() : '';
+  document.body.classList.toggle('has-dock', tab === 'when');
+  if (tab === 'when') bindGrid();
+  tickNumbers();
+  startCountdown();
+}
+
+function tickNumbers() {
+  const next = {};
+  $$('[data-tk]').forEach((el) => {
+    const k = el.dataset.tk, v = el.textContent;
+    next[k] = v;
+    if (prevNums[k] !== undefined && prevNums[k] !== v) pop(el);
+  });
+  prevNums = next;
+}
+function startCountdown() {
+  clearInterval(cdTimer);
+  const upd = () => $$('[data-cd]').forEach((el) => { el.textContent = countdown(+el.dataset.cd); });
+  if ($('[data-cd]')) { upd(); cdTimer = setInterval(upd, 1000); }
+}
+function countdown(t) {
+  const s = Math.floor((t - Date.now()) / 1000);
+  if (s <= 0) return s > -3 * 3600 ? 'Happening now 🎉' : 'That was a good one';
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return d ? `in ${d}d ${p(h)}h ${p(m)}m` : `in ${p(h)}:${p(m)}:${p(sec)}`;
+}
+
+function pinHTML() {
+  const L = P.plan.locked;
+  if (L) return `<button class="pin locked" data-tab="plan"><span class="pin-emo">${esc(L.emoji || P.plan.emoji)}</span><span><b>🔒 ${esc(L.title)}</b><small>${esc(L.when)} · <span data-cd="${L.at}"></span></small></span><span class="pr-go">›</span></button>`;
+  if (tab !== 'when') return '';
+  const s = rankSlots()[0];
+  if (!s) return '';
+  const idea = rankIdeas()[0];
+  return `<button class="pin" data-tab="plan"><span class="pin-emo">${esc(idea?.emoji || '🔥')}</span><span><b>${idea ? esc(idea.title) : 'Best time so far'}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in</small></span>${avStack(s.free, 3, 'sm')}</button>`;
+}
+
+// ---------- WHEN tab ----------
+function cellHTML(k, top, label = '') {
+  const t = tally(k);
+  const st = mySlots[k] || 0;
+  const h = heatOf(t);
+  const past = slotStart(k) + 3600e3 < Date.now();
+  return `<button class="cell s${st} ${h > 0.55 ? 'hot' : ''} ${k === top ? 'top' : ''}" data-k="${k}" style="--h:${h.toFixed(3)}" ${past ? 'disabled' : ''} aria-label="${esc(slotLabel(k))}">${label}<i class="mk"></i>${t.free.length ? `<em>${t.free.length}</em>` : ''}</button>`;
+}
+function whenHTML() {
+  const top = rankSlots()[0]?.key;
+  const mine = me();
+  const first = !Object.keys(mySlots).length;
+  let grid = '';
+  if (P.plan.slot_style === 'hourly') {
+    const ds = days();
+    const today = londonToday();
+    if (!hourDay || !ds.includes(hourDay)) hourDay = ds.find((d) => d >= today) || ds[0];
+    grid = `<div class="daystrip">${ds.map((d) => {
+      const p = dayParts(d);
+      const best = Math.max(0, ...HOURS.map((h) => heatOf(tally(`${d}|h${h}`))));
+      const mineN = HOURS.filter((h) => mySlots[`${d}|h${h}`]).length;
+      return `<button class="dchip ${d === hourDay ? 'on' : ''} ${p.weekend ? 'we' : ''}" data-day="${d}" style="--h:${best.toFixed(2)}" ${d < today ? 'disabled' : ''}><small>${p.wd}</small><b>${p.d}</b>${mineN ? '<i></i>' : ''}</button>`;
+    }).join('')}</div>
+    <div class="hours grid" id="grid">${HOURS.map((h) => `<div class="hrow"><span class="hl">${fmtTime(`${h}:00`)}</span>${cellHTML(`${hourDay}|h${h}`, top)}</div>`).join('')}</div>`;
+  } else {
+    const today = londonToday();
+    grid = `<div class="grid parts" id="grid"><span></span>${PARTS.map((p) => `<span class="gh">${p[3]}</span>`).join('')}
+      ${days().map((d) => {
+        const p = dayParts(d);
+        return `<span class="gd ${p.weekend ? 'we' : ''} ${d === today ? 'today' : ''}"><b>${p.wd}</b><small>${d === today ? 'Today' : `${p.d} ${p.mon}`}</small></span>${PARTS.map((x) => cellHTML(`${d}|${x[0]}`, top)).join('')}`;
+      }).join('')}</div>`;
+  }
+  const cks = customKeys();
+  return `
+    <div class="me-row">${av({ user_id: ME.id, name: ME.name })}<input class="in note" id="note" maxlength="60" placeholder="Add a note… (free after 8, can drive)" value="${esc(mine?.note || '')}" enterkeyhint="done"></div>
+    ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>drag to paint</span></div>` : ''}
+    ${grid}
+    <div class="xtra">
+      ${cks.length ? `<div class="sec">Suggested times</div><div class="xgrid grid2">${cks.map((k) => cellHTML(k, top, `<span class="xl"><b>${esc(fmtDay(slotInfo(k).date))}</b><small>${esc(fmtTime(slotInfo(k).time))}</small></span>`)).join('')}</div>` : ''}
+      <button class="btn ghost" data-act="addSlot">＋ Suggest a time</button>
+    </div>`;
+}
+function dockHTML() {
+  const done = me()?.done && !dirty;
+  return `<button class="btn big done ${done ? 'saved' : ''}" data-act="done">${done ? 'Saved ✓' : 'Done 👊'}</button>`;
+}
+function nextState(s) { return s === 0 ? 1 : s === 1 ? 2 : 0; }
+function updateCellEl(el) {
+  const k = el.dataset.k;
+  const t = tally(k), st = mySlots[k] || 0, h = heatOf(t);
+  el.classList.remove('s0', 's1', 's2');
+  el.classList.add('s' + st);
+  el.classList.toggle('hot', h > 0.55);
+  el.style.setProperty('--h', h.toFixed(3));
+  let em = el.querySelector('em');
+  if (t.free.length) { if (!em) { em = document.createElement('em'); el.append(em); } em.textContent = t.free.length; } else em?.remove();
+  pop(el);
+}
+function setSlot(k, st) {
+  if (st) mySlots[k] = st; else delete mySlots[k];
+  $$(`.cell[data-k="${CSS.escape(k)}"]`).forEach(updateCellEl);
+}
+function bindGrid() {
+  const grid = $('#grid');
+  if (!grid) return;
+  const area = $('#main');
+  const cellAt = (x, y) => { const el = document.elementFromPoint(x, y)?.closest?.('.cell'); return el && !el.disabled ? el : null; };
+  const start = () => { painting.on = true; painting.st = nextState(mySlots[painting.k] || 0); setSlot(painting.k, painting.st); painting.done.add(painting.k); buzz(6); };
+  area.onpointerdown = (e) => {
+    const c = e.target.closest('.cell');
+    if (!c || c.disabled || e.button > 0) return;
+    painting = { k: c.dataset.k, on: false, st: 0, done: new Set(), x: e.clientX, y: e.clientY };
+    painting.timer = setTimeout(() => { if (painting && !painting.on) start(); }, 230);
+  };
+  area.onpointermove = (e) => {
+    if (!painting) return;
+    if (!painting.on && Math.hypot(e.clientX - painting.x, e.clientY - painting.y) < 6) return;
+    const c = cellAt(e.clientX, e.clientY);
+    if (!c) return;
+    if (!painting.on) { if (c.dataset.k === painting.k) return; start(); }
+    if (!painting.done.has(c.dataset.k)) { painting.done.add(c.dataset.k); setSlot(c.dataset.k, painting.st); buzz(4); }
+  };
+  area.ontouchmove = null;
+  area.addEventListener('touchmove', onTouchMove, { passive: false });
+}
+function onTouchMove(e) { if (painting?.on) e.preventDefault(); }
+function endPaint(cancel) {
+  if (!painting) return;
+  clearTimeout(painting.timer);
+  const p = painting;
+  painting = null;
+  if (!p.on && !cancel) { setSlot(p.k, nextState(mySlots[p.k] || 0)); buzz(6); }
+  if (p.on || !cancel) slotsChanged();
+}
+addEventListener('pointerup', () => endPaint(false));
+addEventListener('pointercancel', () => endPaint(true));
+
+function slotsChanged() {
+  dirty = true;
+  const d = $('.done'); if (d) { d.classList.remove('saved'); d.textContent = 'Done 👊'; }
+  $('.legend')?.remove();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => saveSlots(false), 1200);
+  setTimeout(() => { $('#pin').innerHTML = pinHTML(); }, 0);
+}
+async function saveSlots(markDone) {
+  clearTimeout(saveTimer);
+  const snapshot = { ...mySlots };
+  try {
+    await B.saveMe(planId, markDone ? { slots: snapshot, done: true } : { slots: snapshot });
+    const m = me(); if (m) { m.slots = snapshot; if (markDone) m.done = true; }
+    if (JSON.stringify(snapshot) === JSON.stringify(mySlots)) dirty = false;
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+// ---------- IDEAS tab ----------
+const costTxt = (c) => (c ? '£'.repeat(c) : '');
+function ideasHTML() {
+  const list = rankIdeas();
+  return `<div class="sec-h"><h2>Ideas</h2></div>
+    <button class="pitch" data-act="newIdea"><span>💡</span><b>Pitch an idea</b></button>
+    ${list.length ? list.map(ideaCard).join('') : `<div class="empty"><div class="empty-emo">🦗</div><p>No ideas yet. Be the one.</p></div>`}`;
+}
+function ideaCard(i, ix) {
+  const mine = i.user_id === ME.id;
+  const v = i.v;
+  const author = { user_id: i.user_id, name: memberName(i.user_id) };
+  const place = i.place ? (/^https:\/\//.test(i.place)
+    ? `<a class="tag" href="${esc(i.place)}" rel="noopener">🔗 ${esc(i.place.replace(/^https:\/\/(www\.)?/, '').split('/')[0])}</a>`
+    : `<span class="tag">📍 ${esc(i.place)}</span>`) : '';
+  const cmts = P.comments.filter((c) => c.idea_id === i.id).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const open = openComments.has(i.id);
+  const btn = (val, e, list) => `<button class="vote ${v.mine === val ? 'on' : ''}" data-act="vote" data-id="${i.id}" data-v="${val}">${e}<b data-tk="v${i.id}${val}">${list.length}</b></button>`;
+  const voters = [...v.fire, ...v.up];
+  return `<article class="idea ${ix === 0 && v.score > 0 ? 'lead' : ''}" style="--i:${ix}">
+    ${ix === 0 && v.score > 0 ? '<span class="rank">#1</span>' : ''}
+    <div class="idea-top">
+      <div class="idea-emo">${esc(i.emoji || '💡')}</div>
+      <div class="idea-main"><h3>${esc(i.title)}</h3>
+        <div class="tags">${place}${i.cost ? `<span class="tag">${costTxt(i.cost)}</span>` : ''}${i.slot_key ? `<span class="tag">📅 ${esc(slotLabel(i.slot_key))}</span>` : ''}</div></div>
+      ${mine || isCreator() ? `<button class="icon sm" data-act="editIdea" data-id="${i.id}" aria-label="Edit">⋯</button>` : ''}
+    </div>
+    <div class="votes">${btn(2, '🔥', v.fire)}${btn(1, '👍', v.up)}${btn(-1, '👎', v.down)}
+      <button class="vote cm ${open ? 'on' : ''}" data-act="cm" data-id="${i.id}">💬<b data-tk="c${i.id}">${cmts.length}</b></button></div>
+    <div class="idea-foot"><span class="by">${av(author, 0, 'xs')} ${esc(author.name.split(' ')[0])}${mine ? ' (you)' : ''}</span>${voters.length ? avStack(voters, 5, 'xs') : ''}</div>
+    ${open ? `<div class="cmts">${cmts.map(cmtHTML).join('')}
+      <form class="cm-form" data-id="${i.id}"><input class="in" name="body" maxlength="140" placeholder="Say something…" autocomplete="off" enterkeyhint="send"><button class="send" aria-label="Send">↑</button></form></div>` : ''}
+  </article>`;
+}
+function cmtHTML(c) {
+  const rs = P.reactions.filter((r) => r.comment_id === c.id);
+  const groups = REACTS.map((e) => ({ e, n: rs.filter((r) => r.emoji === e).length, mine: rs.some((r) => r.emoji === e && r.user_id === ME.id) })).filter((g) => g.n);
+  const who = { user_id: c.user_id, name: memberName(c.user_id) };
+  return `<div class="cmt">${av(who, 0, 'xs')}<div class="cmt-b"><b>${esc(who.name.split(' ')[0])}</b> ${esc(c.body)}
+    <div class="reacts">${groups.map((g) => `<button class="rx ${g.mine ? 'on' : ''}" data-act="rx" data-c="${c.id}" data-e="${g.e}">${g.e} ${g.n}</button>`).join('')}
+    <button class="rx add" data-act="rxmenu" data-c="${c.id}">＋</button>
+    ${c.user_id === ME.id ? `<button class="rx del" data-act="delc" data-c="${c.id}" aria-label="Delete">✕</button>` : ''}</div>
+    <div class="rxmenu" data-for="${c.id}" hidden>${REACTS.map((e) => `<button data-act="rx" data-c="${c.id}" data-e="${e}">${e}</button>`).join('')}</div></div></div>`;
+}
+function slotOptions(sel) {
+  const groups = days().map((d) => {
+    const ks = P.plan.slot_style === 'hourly' ? HOURS.map((h) => `${d}|h${h}`) : PARTS.map((p) => `${d}|${p[0]}`);
+    return `<optgroup label="${esc(fmtDay(d))}">${ks.map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(slotLabel(k))}</option>`).join('')}</optgroup>`;
+  }).join('');
+  const cks = customKeys();
+  return `<option value="">📅 Any time</option>${cks.length ? `<optgroup label="Suggested">${cks.map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(slotLabel(k))}</option>`).join('')}</optgroup>` : ''}${groups}`;
+}
+function openIdeaForm(idea = null, title = null) {
+  const i = idea || {};
+  let emoji = i.emoji || '';
+  let cost = i.cost || 0;
+  const emos = IDEA_EMOJIS.includes(emoji) || !emoji ? IDEA_EMOJIS : [emoji, ...IDEA_EMOJIS];
+  openSheet(`<form class="form" id="ideaForm" novalidate>
+    <h2 class="sheet-h">${title || (i.id ? 'Edit idea' : 'Pitch an idea 💡')}</h2>
+    <div class="emo-row open">${emos.map((e) => `<button type="button" class="emo ${e === emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
+    <input class="in big" name="title" maxlength="80" placeholder="Bowling then Bigg Market" value="${esc(i.title || '')}" autocomplete="off" required>
+    <input class="in" name="place" maxlength="200" placeholder="📍 Place or link (optional)" value="${esc(i.place || '')}" autocomplete="off">
+    <div class="seg" id="cost">${['Any £', '£', '££', '£££'].map((c, ix) => `<button type="button" data-c="${ix}" class="${cost === ix ? 'on' : ''}">${c}</button>`).join('')}</div>
+    <select class="in" name="slot">${slotOptions(i.slot_key)}</select>
+    <button class="btn big" type="submit">${i.id ? 'Save' : 'Pitch it 💡'}</button>
+    ${i.id ? `<button type="button" class="btn ghost danger" data-del>Delete idea</button>` : ''}
+    ${title ? `<button type="button" class="link" data-act="close">Skip</button>` : ''}
+  </form>`, (s, close) => {
+    const f = $('#ideaForm', s);
+    s.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.emo) { emoji = emoji === b.dataset.emo ? '' : b.dataset.emo; $$('.emo', s).forEach((x) => x.classList.toggle('on', x.dataset.emo === emoji)); pop(b); }
+      if (b.dataset.c) { cost = +b.dataset.c; $$('#cost button', s).forEach((x) => x.classList.toggle('on', x === b)); }
+      if (b.hasAttribute('data-del')) { close(); B.deleteIdea(i.id).then(reload).catch(fail); toast('Idea deleted'); }
+    });
+    if (!i.id && !title) setTimeout(() => f.title.focus(), 280);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const t = f.title.value.trim();
+      if (!t) { f.title.focus(); return; }
+      let place = f.place.value.trim();
+      if (/^www\./i.test(place)) place = 'https://' + place;
+      if (/^http:\/\//i.test(place)) place = place.replace(/^http:/i, 'https:');
+      const body = { title: t, emoji, place, cost, slot_key: f.slot.value || null };
+      if (i.id) body.id = i.id;
+      const btn = $('button[type=submit]', f); btn.disabled = true;
+      try { await B.saveIdea(planId, body); close(); tab = 'ideas'; await reload(); renderPlan(); toast(i.id ? 'Saved ✓' : 'Idea pitched 💡'); }
+      catch (er) { btn.disabled = false; fail(er); }
+    };
+  });
+}
+
+// ---------- PLAN tab ----------
+function planHTML() {
+  if (P.plan.locked) return lockedHTML();
+  const slots = rankSlots(), ideas = rankIdeas();
+  let top = '';
+  if (!slots.length) {
+    top = `<div class="best empty-best"><div class="best-emo">⏳</div><h2>No times yet</h2><p class="muted">Mark when you’re free and get the group in.</p>
+      <div class="row"><button class="btn" data-tab="when">📅 Mark my times</button><button class="btn ghost" data-act="share">Invite</button></div></div>`;
+  } else {
+    const opts = slots.slice(0, 3).map((s, ix) => ({ s, idea: ideas[ix] && ideas[ix].v.score > 0 ? ideas[ix] : ideas[0] }));
+    top = bestCard(opts[0], 0) + (opts.length > 1 ? `<div class="sec">Backups</div>${opts.slice(1).map((o, ix) => bestCard(o, ix + 1)).join('')}` : '');
+  }
+  return top + waitHTML() + squadHTML();
+}
+function bestCard({ s, idea }, ix) {
+  const must = (P.plan.must_come || []).filter((u) => !s.free.concat(s.maybe).some((m) => m.user_id === u));
+  const title = idea ? idea.title : P.plan.name;
+  const emo = idea?.emoji || P.plan.emoji;
+  const lockBtn = isCreator() ? `<button class="btn ${ix ? 'sm ghost' : ''}" data-act="lock" data-k="${s.key}" data-idea="${idea?.id || ''}">${ix ? 'Lock 🔒' : 'Lock it in 🔒'}</button>` : '';
+  if (ix) return `<div class="backup" style="--i:${ix}"><span class="bk-emo">${esc(emo)}</span><span class="bk-main"><b>${esc(title)}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in</small></span>${lockBtn || avStack(s.free, 3, 'xs')}</div>`;
+  return `<div class="best">
+    <div class="best-tag">🔥 Best plan</div>
+    <div class="best-emo">${esc(emo)}</div>
+    <h2 class="${title.length > 28 ? 'long' : ''}">${esc(title)}</h2>
+    <div class="best-when">${esc(fmtDay(slotInfo(s.key).date))} <span>· ${esc(slotWhen(s.key))}</span></div>
+    <div class="best-in">${avStack(s.free, 7)}<b><span data-tk="bestn">${s.free.length}</span> in</b>${s.maybe.length ? `<span class="muted">· ${s.maybe.length} maybe</span>` : ''}</div>
+    ${must.length ? `<div class="warnline">⭐ ${esc(names(must.map((u) => ({ name: memberName(u) }))))} can’t make this one</div>` : ''}
+    ${idea && idea.place ? `<div class="muted small">📍 ${esc(idea.place.replace(/^https:\/\/(www\.)?/, ''))}</div>` : ''}
+    ${lockBtn}
+  </div>`;
+}
+function waitHTML() {
+  const w = waitingOn();
+  if (!w.length) return P.members.length > 1 ? `<div class="wait ok">Everyone’s in ✅</div>` : '';
+  return `<div class="wait"><span>Waiting on <b>${esc(names(w))}</b> 👀</span><button class="chip acc" data-act="nudge">Copy nudge</button></div>`;
+}
+function squadHTML() {
+  const must = new Set(P.plan.must_come || []);
+  const rows = [...P.members].sort((a, b) => (b.user_id === P.plan.creator) - (a.user_id === P.plan.creator) || b.done - a.done || a.name.localeCompare(b.name));
+  const ghosts = (P.plan.expected || []);
+  return `<div class="sec">Squad · ${P.members.length}</div><div class="squad">
+    ${rows.map((m, i) => `<div class="mrow" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : ''}</span>
+      <span class="m-st">${m.done ? '✅' : '⏳'}</span>
+      ${isCreator() ? `<button class="star ${must.has(m.user_id) ? 'on' : ''}" data-act="star" data-u="${m.user_id}" aria-label="Must come">★</button>` : must.has(m.user_id) ? '<span class="star on">★</span>' : ''}</div>`).join('')}
+    ${isCreator() ? `<div class="expect">${ghosts.map((n) => `<span class="tag">${esc(n)} <button data-act="unexpect" data-n="${esc(n)}" aria-label="Remove">✕</button></span>`).join('')}
+      <form class="cm-form" id="expectForm"><input class="in" name="n" maxlength="20" placeholder="Add someone you’re waiting on" autocomplete="off"><button class="send" aria-label="Add">＋</button></form>
+      <p class="muted small">★ = must come. Best times rank around them.</p></div>` : ''}
+  </div>
+  <button class="btn ghost" data-act="share">🔗 Share plan link</button>`;
+}
+function lockedInfo() {
+  const L = P.plan.locked;
+  const t = tally(L.slot);
+  return { L, coming: t.free, maybe: t.maybe };
+}
+function lockedHTML() {
+  const { L, coming, maybe } = lockedInfo();
+  const si = slotInfo(L.slot);
+  const url = absLink(`/p/${planId}`);
+  const icsHref = `/api/ics?${new URLSearchParams({ t: `${L.emoji ? L.emoji + ' ' : ''}${L.title}`, s: L.at, l: L.place || '', u: url, id: planId })}`;
+  const g = new Date(+L.at).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const g2 = new Date(+L.at + 3 * 3600e3).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const gcal = `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: L.title, dates: `${g}/${g2}`, details: `Plan: ${url}`, location: L.place || '' })}`;
+  return `<div class="locked-card">
+    <div class="lk-glow"></div>
+    <div class="best-tag">🔒 Locked in</div>
+    <div class="lk-emo">${esc(L.emoji || P.plan.emoji)}</div>
+    <h2 class="${L.title.length > 28 ? 'long' : ''}">${esc(L.title)}</h2>
+    <div class="lk-plan">${esc(P.plan.emoji)} ${esc(P.plan.name)}</div>
+    <div class="lk-date">${esc(fmtDay(si.date))}</div>
+    <div class="lk-time">${esc(si.kind === 'p' ? `${si.part} · ${fmtTime(si.time)}` : fmtTime(si.time))}</div>
+    <div class="cd" data-cd="${L.at}"></div>
+    ${L.place ? `<div class="muted">📍 ${/^https:\/\//.test(L.place) ? `<a href="${esc(L.place)}">${esc(L.place.replace(/^https:\/\/(www\.)?/, ''))}</a>` : esc(L.place)}</div>` : ''}
+    <div class="best-in">${avStack(coming, 8)}<b>${coming.length} coming</b>${maybe.length ? `<span class="muted">· ${maybe.length} maybe</span>` : ''}</div>
+    <div class="lk-btns">
+      <a class="btn" href="${esc(icsHref)}">📅 Add to calendar</a>
+      <button class="btn ghost" data-act="card">📸 Story card</button>
+      <button class="btn ghost" data-act="copyMsg">💬 Copy message</button>
+    </div>
+    <a class="link small" href="${esc(gcal)}" rel="noopener">Using Google Calendar? Tap here</a>
+    ${isCreator() ? `<button class="link small dim" data-act="unlock">Unlock plan</button>` : ''}
+  </div>` + squadHTML();
+}
+function lockedMessage() {
+  const { L, coming, maybe } = lockedInfo();
+  return [
+    `🔒 LOCKED IN: ${L.emoji ? L.emoji + ' ' : ''}${L.title}`,
+    `📅 ${slotLabel(L.slot)}`,
+    L.place ? `📍 ${L.place}` : '',
+    `🙌 Coming: ${coming.map((m) => m.name).join(', ') || '—'}${maybe.length ? ` (+${maybe.length} maybe)` : ''}`,
+    `👉 ${absLink(`/p/${planId}`)}`,
+  ].filter(Boolean).join('\n');
+}
+function openLockConfirm(k, ideaId) {
+  const idea = P.ideas.find((i) => i.id === ideaId);
+  const title = idea?.title || P.plan.name, emoji = idea?.emoji || P.plan.emoji;
+  openSheet(`<div class="center-s"><div class="lk-emo">${esc(emoji)}</div><h2 class="sheet-h">${esc(title)}</h2><p class="best-when">${esc(slotLabel(k))}</p>
+    <button class="btn big" data-go>Lock it in 🔒</button><button class="link" data-act="close">Not yet</button></div>`, (s, close) => {
+    $('[data-go]', s).onclick = async () => {
+      const locked = { slot: k, idea_id: idea?.id || null, title, emoji, place: idea?.place || '', at: slotStart(k), when: slotLabel(k), locked_at: new Date().toISOString() };
+      try {
+        await B.updatePlan(planId, { locked });
+        ls.set('seenlock_' + planId, locked.locked_at);
+        close(); tab = 'plan'; await reload(); renderPlan(); confetti();
+      } catch (e) { fail(e); }
+    };
+  });
+}
+function openShare(fresh = false) {
+  const url = absLink(`/p/${planId}`);
+  const text = `${P.plan.emoji} ${P.plan.name} — tap when you're free`;
+  openSheet(`<div class="center-s share-s">
+    <div class="lk-emo">${esc(P.plan.emoji)}</div>
+    <h2 class="sheet-h">${fresh ? 'Plan’s live ⚡' : esc(P.plan.name)}</h2>
+    <p class="muted">${fresh ? 'Drop the link in the group chat.' : 'Send this to the group.'}</p>
+    <button class="btn big" data-sh>Share link</button>
+    <button class="urlbox" data-cp>${esc(url.replace(/^https?:\/\//, ''))}<span>Copy</span></button>
+    ${fresh ? `<button class="link" data-act="close">Mark my times first →</button>` : ''}
+  </div>`, (s) => {
+    $('[data-sh]', s).onclick = () => shareLink(url, text);
+    $('[data-cp]', s).onclick = () => copy(url, 'Link copied 🔗');
+  });
+}
+
+// ---------- story card ----------
+async function makeCard() {
+  const { L, coming } = lockedInfo();
+  const si = slotInfo(L.slot);
+  const W = 1080, H = 1920;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('900 100px Unbounded'), document.fonts.load('600 40px Unbounded')]); } catch {}
+  const ac = getComputedStyle(document.documentElement).getPropertyValue('--ac').trim();
+  const acr = getComputedStyle(document.documentElement).getPropertyValue('--acr').trim();
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  let g = x.createRadialGradient(W / 2, 640, 40, W / 2, 640, 900);
+  g.addColorStop(0, `rgba(${acr},0.55)`); g.addColorStop(0.45, `rgba(${acr},0.12)`); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  // fine grid texture
+  x.strokeStyle = 'rgba(255,255,255,0.04)'; x.lineWidth = 2;
+  for (let i = 0; i <= W; i += 90) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, H); x.stroke(); }
+  for (let j = 0; j <= H; j += 90) { x.beginPath(); x.moveTo(0, j); x.lineTo(W, j); x.stroke(); }
+  // frame
+  x.strokeStyle = `rgba(${acr},0.6)`; x.lineWidth = 4; roundRect(x, 48, 48, W - 96, H - 96, 56); x.stroke();
+  x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  x.fillStyle = ac; x.font = '900 52px Unbounded, Arial Black, sans-serif'; x.fillText('FREE?', W / 2, 170);
+  x.fillStyle = 'rgba(255,255,255,0.7)'; x.font = '600 38px Unbounded, Arial, sans-serif';
+  x.fillText('🔒 LOCKED IN', W / 2, 240);
+  // hero emoji
+  x.save(); x.shadowColor = ac; x.shadowBlur = 90; x.fillStyle = '#fff';
+  x.font = '400 300px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  x.fillText(L.emoji || P.plan.emoji, W / 2, 610); x.restore();
+  // title (shrinks to fit 2–3 lines)
+  let size = 92, lines = wrap(x, L.title, W - 200, size);
+  while (lines.length > 2 && size > 64) { size -= 8; lines = wrap(x, L.title, W - 200, size); }
+  lines = lines.slice(0, 3);
+  const lh = Math.round(size * 1.12);
+  let y = 770;
+  x.fillStyle = '#fff';
+  lines.forEach((ln) => { x.font = `900 ${size}px Unbounded, Arial Black, sans-serif`; x.fillText(ln, W / 2, y); y += lh; });
+  x.fillStyle = 'rgba(255,255,255,0.55)'; x.font = '600 36px Unbounded, Arial, sans-serif';
+  x.fillText(`${P.plan.emoji} ${P.plan.name}`, W / 2, y + 4);
+  // date block
+  y += 150;
+  x.fillStyle = ac; x.font = '900 112px Unbounded, Arial Black, sans-serif';
+  const dayTxt = fmtDay(si.date).toUpperCase();
+  while (x.measureText(dayTxt).width > W - 160) x.font = `900 ${parseInt(x.font) - 6}px Unbounded, Arial Black, sans-serif`;
+  x.fillText(dayTxt, W / 2, y);
+  x.fillStyle = '#fff'; x.font = '900 64px Unbounded, Arial Black, sans-serif';
+  x.fillText((si.kind === 'p' ? `${si.part} · ${fmtTime(si.time)}` : fmtTime(si.time)).toUpperCase(), W / 2, y + 92);
+  // countdown pill
+  const label = cardCountdown(+L.at);
+  x.font = '800 40px Unbounded, Arial Black, sans-serif';
+  const pw = x.measureText(label).width + 90;
+  x.fillStyle = ac; roundRect(x, W / 2 - pw / 2, y + 140, pw, 88, 44); x.fill();
+  x.fillStyle = '#000'; x.fillText(label, W / 2, y + 199);
+  // avatars
+  const show = coming.slice(0, 7), R = 54, step = 88;
+  const total = show.length + (coming.length > 7 ? 1 : 0);
+  let ax = W / 2 - ((total - 1) * step) / 2;
+  const ay = Math.min(y + 340, 1640);
+  show.forEach((m) => {
+    x.beginPath(); x.arc(ax, ay, R + 6, 0, Math.PI * 2); x.fillStyle = '#000'; x.fill();
+    x.beginPath(); x.arc(ax, ay, R, 0, Math.PI * 2); x.fillStyle = `hsl(${hue(m.user_id)} 75% 62%)`; x.fill();
+    x.fillStyle = '#000'; x.font = '800 38px Unbounded, Arial Black, sans-serif'; x.fillText(initials(m.name), ax, ay + 13);
+    ax += step;
+  });
+  if (coming.length > 7) { x.beginPath(); x.arc(ax, ay, R, 0, Math.PI * 2); x.fillStyle = '#222'; x.fill(); x.fillStyle = '#fff'; x.fillText(`+${coming.length - 7}`, ax, ay + 13); }
+  x.fillStyle = 'rgba(255,255,255,0.8)'; x.font = '600 34px Unbounded, Arial, sans-serif';
+  const who = coming.map((m) => m.name.split(' ')[0]);
+  x.fillText(who.length ? (who.length > 4 ? `${who.slice(0, 3).join(', ')} + ${who.length - 3} more` : names(coming)) + (who.length === 1 ? ' is in' : ' are in') : 'Who’s in?', W / 2, ay + 118);
+  x.fillStyle = 'rgba(255,255,255,0.35)'; x.font = '600 28px Unbounded, Arial, sans-serif';
+  x.fillText('built with Claude ✦', W / 2, H - 96);
+  return c;
+}
+function cardCountdown(t) {
+  const m = Math.round((t - Date.now()) / 60000);
+  if (m <= 0) return 'HAPPENING NOW';
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
+  if (d >= 1) return `IN ${d} DAY${d > 1 ? 'S' : ''}${d < 3 && h ? ` ${h}H` : ''}`;
+  if (h >= 1) return `IN ${h}H ${m % 60}M`;
+  return `IN ${m} MIN${m > 1 ? 'S' : ''}`;
+}
+function roundRect(x, a, b, w, h, r) { x.beginPath(); x.moveTo(a + r, b); x.arcTo(a + w, b, a + w, b + h, r); x.arcTo(a + w, b + h, a, b + h, r); x.arcTo(a, b + h, a, b, r); x.arcTo(a, b, a + w, b, r); x.closePath(); }
+function wrap(x, text, max, size) {
+  x.font = `900 ${size}px Unbounded, Arial Black, sans-serif`;
+  const words = String(text).split(/\s+/); const lines = []; let ln = '';
+  for (const w of words) { const t = ln ? ln + ' ' + w : w; if (x.measureText(t).width > max && ln) { lines.push(ln); ln = w; } else ln = t; }
+  if (ln) lines.push(ln);
+  return lines;
+}
+async function openCard() {
+  const close = openSheet(`<div class="center-s"><div class="card-load logo pulse">FREE<span>?</span></div></div>`);
+  const c = await makeCard();
+  close();
+  const url = c.toDataURL('image/png');
+  openSheet(`<div class="center-s card-s"><img class="story" src="${url}" alt="Story card">
+    <button class="btn big" data-save>Save image</button><p class="muted small">or press and hold the image</p></div>`, (s) => {
+    $('[data-save]', s).onclick = async () => {
+      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      const file = new File([blob], `${P.plan.name.replace(/[^\w]+/g, '-')}.png`, { type: 'image/png' });
+      try { if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; } } catch (e) { if (e?.name === 'AbortError') return; }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; document.body.append(a); a.click(); a.remove();
+      toast('Saved — or hold the image');
+    };
+  });
+}
+
+// ---------- events ----------
+function bindPlanEvents() {
+  app.onclick = async (e) => {
+    const t = e.target.closest('[data-tab],[data-act],[data-day]');
+    if (!t) return;
+    if (t.dataset.tab) { tab = t.dataset.tab; renderPlan(); window.scrollTo({ top: 0 }); return; }
+    if (t.dataset.day) { hourDay = t.dataset.day; renderPlan(); return; }
+    const a = t.dataset.act, id = t.dataset.id;
+    try {
+      if (a === 'home') { if (dirty) await saveSlots(false); go('/'); }
+      else if (a === 'share') openShare();
+      else if (a === 'done') {
+        t.disabled = true;
+        const okSave = await saveSlots(true);
+        t.disabled = false;
+        if (!okSave) return;
+        renderPlan(); buzz(12);
+        if (!P.ideas.some((i) => i.user_id === ME.id)) openIdeaForm(null, 'Got an idea? 💡'); else toast('Saved 👊');
+      }
+      else if (a === 'addSlot') openAddSlot();
+      else if (a === 'newIdea') openIdeaForm();
+      else if (a === 'editIdea') openIdeaForm(P.ideas.find((i) => i.id === id));
+      else if (a === 'vote') {
+        const v = +t.dataset.v;
+        const cur = P.votes.find((x) => x.idea_id === id && x.user_id === ME.id);
+        const nv = cur?.value === v ? null : v;
+        P.votes = P.votes.filter((x) => !(x.idea_id === id && x.user_id === ME.id));
+        if (nv != null) P.votes.push({ plan_id: planId, idea_id: id, user_id: ME.id, value: nv });
+        buzz(8); renderPlan();
+        await B.vote(planId, id, nv);
+      }
+      else if (a === 'cm') { openComments.has(id) ? openComments.delete(id) : openComments.add(id); renderPlan(); if (openComments.has(id)) $(`.cm-form[data-id="${id}"] input`)?.focus(); }
+      else if (a === 'rxmenu') { const m = $(`.rxmenu[data-for="${t.dataset.c}"]`); if (m) m.hidden = !m.hidden; }
+      else if (a === 'rx') {
+        const c = t.dataset.c, em = t.dataset.e;
+        const on = !P.reactions.some((r) => r.comment_id === c && r.user_id === ME.id && r.emoji === em);
+        P.reactions = P.reactions.filter((r) => !(r.comment_id === c && r.user_id === ME.id && r.emoji === em));
+        if (on) P.reactions.push({ plan_id: planId, comment_id: c, user_id: ME.id, emoji: em });
+        renderPlan(); buzz(6);
+        await B.react(planId, c, em, on);
+      }
+      else if (a === 'delc') { P.comments = P.comments.filter((c) => c.id !== t.dataset.c); renderPlan(); await B.deleteComment(t.dataset.c); }
+      else if (a === 'nudge') {
+        const w = waitingOn();
+        const msg = NUDGES[(Math.random() * NUDGES.length) | 0].replace('{names}', names(w)).replace('{plan}', `${P.plan.emoji} ${P.plan.name}`).replace('{link}', absLink(`/p/${planId}`));
+        copy(msg, 'Nudge copied 😈 paste it in the chat');
+      }
+      else if (a === 'star') {
+        const u = t.dataset.u; const set = new Set(P.plan.must_come || []);
+        set.has(u) ? set.delete(u) : set.add(u);
+        P.plan.must_come = [...set]; renderPlan(); buzz(8);
+        await B.updatePlan(planId, { must_come: P.plan.must_come });
+      }
+      else if (a === 'unexpect') {
+        P.plan.expected = (P.plan.expected || []).filter((n) => n !== t.dataset.n); renderPlan();
+        await B.updatePlan(planId, { expected: P.plan.expected });
+      }
+      else if (a === 'lock') openLockConfirm(t.dataset.k, t.dataset.idea);
+      else if (a === 'unlock') { await B.updatePlan(planId, { locked: null }); await reload(); renderPlan(); }
+      else if (a === 'copyMsg') copy(lockedMessage(), 'Message copied 💬');
+      else if (a === 'card') openCard();
+    } catch (er) { fail(er); reload(); }
+  };
+  app.onsubmit = async (e) => {
+    const f = e.target;
+    if (f.classList.contains('cm-form') && f.dataset.id) {
+      e.preventDefault();
+      const body = f.body.value.trim(); if (!body) return;
+      f.body.value = '';
+      const tmp = { id: 'tmp' + Date.now(), plan_id: planId, idea_id: f.dataset.id, user_id: ME.id, body, created_at: new Date().toISOString() };
+      P.comments.push(tmp); f.body.blur(); renderPlan();
+      try { await B.comment(planId, f.dataset.id, body); reload(); } catch (er) { fail(er); }
+    }
+    if (f.id === 'expectForm') {
+      e.preventDefault();
+      const n = f.n.value.trim(); if (!n) return;
+      const list = [...new Set([...(P.plan.expected || []), n])].slice(0, 30);
+      P.plan.expected = list; f.n.value = ''; f.n.blur(); renderPlan();
+      try { await B.updatePlan(planId, { expected: list }); } catch (er) { fail(er); }
+    }
+  };
+  app.onchange = async (e) => {
+    if (e.target.id === 'note') {
+      const note = e.target.value.trim().slice(0, 60);
+      const m = me(); if (m) m.note = note;
+      try { await B.saveMe(planId, { note }); toast('Note saved'); } catch (er) { fail(er); }
+    }
+  };
+  app.onkeydown = (e) => { if (e.target.id === 'note' && e.key === 'Enter') e.target.blur(); };
+}
+function openAddSlot() {
+  const today = londonToday();
+  const ds = days().filter((d) => d >= today);
+  openSheet(`<form class="form" id="slotForm"><h2 class="sheet-h">Suggest a time ⏰</h2>
+    <div class="dates"><label>Day<input class="in" type="date" name="d" value="${ds[0] || today}" min="${today}"></label>
+    <label>Time<input class="in" type="time" name="t" value="19:30" step="900"></label></div>
+    <button class="btn big">Add to the grid</button></form>`, (s, close) => {
+    $('#slotForm', s).onsubmit = async (e) => {
+      e.preventDefault();
+      const d = e.target.d.value, t = e.target.t.value;
+      if (!d || !t) return;
+      const key = `c|${d}|${t.slice(0, 5)}`;
+      try {
+        await B.addSlot(planId, key);
+        mySlots[key] = 1; close(); await saveSlots(false); await reload(); renderPlan(); toast('Time added ✅');
+      } catch (er) { fail(er); }
+    };
+  });
+}
+addEventListener('pagehide', () => { if (dirty && planId) saveSlots(false); });

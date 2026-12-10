@@ -1,0 +1,171 @@
+-- FREE? database schema. Paste into Supabase → SQL Editor → Run. Safe to run more than once.
+
+create extension if not exists pgcrypto;
+
+-- Profiles (one per account) -------------------------------------------------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users on delete cascade,
+  name text not null check (char_length(name) between 1 and 30),
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, name)
+  values (new.id, left(coalesce(nullif(trim(new.raw_user_meta_data->>'name'), ''), 'Mate'), 30))
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+-- Plans ----------------------------------------------------------------------
+create table if not exists public.plans (
+  id text primary key check (id ~ '^[A-Za-z0-9]{6,16}$'),
+  creator uuid not null references public.profiles(id) on delete cascade,
+  creator_name text not null default '',
+  name text not null check (char_length(name) between 1 and 60),
+  emoji text not null default '🎉',
+  accent text not null default 'volt',
+  start_date date not null,
+  end_date date not null,
+  slot_style text not null default 'parts' check (slot_style in ('parts','hourly')),
+  must_come uuid[] not null default '{}',
+  expected text[] not null default '{}',
+  locked jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- Members: one row per person per plan, holds their availability + note -------
+create table if not exists public.members (
+  plan_id text not null references public.plans on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  note text not null default '' check (char_length(note) <= 60),
+  done boolean not null default false,
+  slots jsonb not null default '{}',
+  updated_at timestamptz not null default now(),
+  primary key (plan_id, user_id)
+);
+
+-- Extra suggested times -------------------------------------------------------
+create table if not exists public.custom_slots (
+  plan_id text not null references public.plans on delete cascade,
+  key text not null check (key ~ '^c\|\d{4}-\d{2}-\d{2}\|\d{2}:\d{2}$'),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (plan_id, key)
+);
+
+-- Ideas, votes, comments, reactions ------------------------------------------
+create table if not exists public.ideas (
+  id uuid primary key default gen_random_uuid(),
+  plan_id text not null references public.plans on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null check (char_length(title) between 1 and 80),
+  emoji text not null default '',
+  place text not null default '' check (char_length(place) <= 200),
+  cost smallint not null default 0 check (cost between 0 and 3),
+  slot_key text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.votes (
+  plan_id text not null references public.plans on delete cascade,
+  idea_id uuid not null references public.ideas on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  value smallint not null check (value in (-1, 1, 2)),
+  primary key (idea_id, user_id)
+);
+
+create table if not exists public.comments (
+  id uuid primary key default gen_random_uuid(),
+  plan_id text not null references public.plans on delete cascade,
+  idea_id uuid not null references public.ideas on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  body text not null check (char_length(body) between 1 and 140),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.reactions (
+  plan_id text not null references public.plans on delete cascade,
+  comment_id uuid not null references public.comments on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  emoji text not null check (char_length(emoji) <= 8),
+  primary key (comment_id, user_id, emoji)
+);
+
+create index if not exists members_user on public.members (user_id);
+create index if not exists ideas_plan on public.ideas (plan_id);
+create index if not exists votes_plan on public.votes (plan_id);
+create index if not exists comments_plan on public.comments (plan_id);
+create index if not exists reactions_plan on public.reactions (plan_id);
+
+-- Row level security ---------------------------------------------------------
+alter table public.profiles enable row level security;
+alter table public.plans enable row level security;
+alter table public.members enable row level security;
+alter table public.custom_slots enable row level security;
+alter table public.ideas enable row level security;
+alter table public.votes enable row level security;
+alter table public.comments enable row level security;
+alter table public.reactions enable row level security;
+
+-- Profiles: signed-in people see names; you edit your own.
+drop policy if exists "profiles read" on public.profiles;
+create policy "profiles read" on public.profiles for select to authenticated using (true);
+drop policy if exists "profiles update own" on public.profiles;
+create policy "profiles update own" on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+
+-- Plans: anyone with the link can read the name (for previews); creator edits.
+drop policy if exists "plans read" on public.plans;
+create policy "plans read" on public.plans for select to anon, authenticated using (true);
+drop policy if exists "plans insert" on public.plans;
+create policy "plans insert" on public.plans for insert to authenticated with check (creator = auth.uid());
+drop policy if exists "plans update" on public.plans;
+create policy "plans update" on public.plans for update to authenticated using (creator = auth.uid()) with check (creator = auth.uid());
+drop policy if exists "plans delete" on public.plans;
+create policy "plans delete" on public.plans for delete to authenticated using (creator = auth.uid());
+
+-- Everything else: signed-in people read; each person writes their own rows.
+do $$
+declare t text;
+begin
+  foreach t in array array['members','custom_slots','ideas','votes','comments','reactions'] loop
+    execute format('drop policy if exists "%1$s read" on public.%1$I; drop policy if exists "%1$s insert" on public.%1$I; drop policy if exists "%1$s update" on public.%1$I; drop policy if exists "%1$s delete" on public.%1$I', t);
+    execute format('create policy "%1$s read" on public.%1$I for select to authenticated using (true)', t);
+    execute format('create policy "%1$s insert" on public.%1$I for insert to authenticated with check (user_id = auth.uid())', t);
+    execute format('create policy "%1$s update" on public.%1$I for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid())', t);
+    execute format('create policy "%1$s delete" on public.%1$I for delete to authenticated using (user_id = auth.uid())', t);
+  end loop;
+end $$;
+
+-- The plan's creator can also remove ideas and suggested times (moderation).
+drop policy if exists "ideas delete by creator" on public.ideas;
+create policy "ideas delete by creator" on public.ideas for delete to authenticated
+  using (exists (select 1 from public.plans p where p.id = plan_id and p.creator = auth.uid()));
+drop policy if exists "slots delete by creator" on public.custom_slots;
+create policy "slots delete by creator" on public.custom_slots for delete to authenticated
+  using (exists (select 1 from public.plans p where p.id = plan_id and p.creator = auth.uid()));
+
+-- Live updates ---------------------------------------------------------------
+alter table public.plans replica identity full;
+alter table public.members replica identity full;
+alter table public.custom_slots replica identity full;
+alter table public.ideas replica identity full;
+alter table public.votes replica identity full;
+alter table public.comments replica identity full;
+alter table public.reactions replica identity full;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['plans','members','custom_slots','ideas','votes','comments','reactions'] loop
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
