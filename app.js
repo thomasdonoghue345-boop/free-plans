@@ -220,20 +220,43 @@ function bindAuth(root, opts, onDone) {
       const name = nm?.value.trim();
       const email = f.email.value.trim(), password = f.password.value;
       err.textContent = '';
-      if (mode === 'signup' && !name) { nm.focus(); return; }
+      const looksLikeLogin = /^\S+@\S+\.\S+$/.test(email) && password.length >= 6;
+      // Returning user on the sign-up form (email + password, no name): just log them in.
+      const tryLoginOnly = mode === 'login' || (mode === 'signup' && !name && looksLikeLogin);
+      if (mode === 'signup' && !name && !looksLikeLogin) { nm.focus(); return; }
       if (more.classList.contains('collapsed')) { more.classList.remove('collapsed'); f.email.focus(); return; }
       if (!/^\S+@\S+\.\S+$/.test(email)) { err.textContent = 'That email doesn’t look right'; f.email.focus(); return; }
       if (password.length < 6) { err.textContent = 'Password needs 6+ characters'; f.password.focus(); return; }
       const btn = $('button[type=submit]', f);
       btn.disabled = true; btn.classList.add('busy');
       try {
-        const r = mode === 'signup' ? await B.signUp(name, email, password) : await B.signIn(email, password);
-        if (r?.confirm) { err.textContent = 'Check your email to confirm, then log in here.'; mount('login'); $('.err', root).textContent = 'Check your email to confirm, then log in.'; return; }
+        let r;
+        if (tryLoginOnly) {
+          try { r = await B.signIn(email, password); }
+          catch (e1) {
+            if (mode === 'signup' && /invalid login/i.test(String(e1?.message))) {
+              err.textContent = 'No account with that email + password. New here? Add your name above.';
+              nm.focus(); return;
+            }
+            throw e1;
+          }
+        } else {
+          try { r = await B.signUp(name, email, password); }
+          catch (e1) {
+            // Already has an account: log them in with what they typed.
+            if (!/registered|exists/i.test(String(e1?.message))) throw e1;
+            try { r = await B.signIn(email, password); }
+            catch { throw new Error('exists-wrong-password'); }
+          }
+        }
+        if (r?.confirm) { mount('login'); $('.err', root).textContent = 'Check your email to confirm, then log in here.'; return; }
         ME = B.me(); onDone();
       } catch (e2) {
         const m = String(e2?.message || '');
-        err.textContent = /registered|exists/i.test(m) ? 'That email already has an account — log in instead'
-          : /invalid login/i.test(m) ? 'Wrong email or password' : /fetch|network/i.test(m) ? 'No connection — try again' : m || 'Something went wrong';
+        err.textContent = m === 'exists-wrong-password' ? 'That email already has an account — wrong password?'
+          : /invalid login/i.test(m) ? 'Wrong email or password'
+          : /not confirmed/i.test(m) ? 'Confirm your email first (check your inbox), then log in'
+          : /fetch|network/i.test(m) ? 'No connection — try again' : m || 'Something went wrong';
       } finally { btn.disabled = false; btn.classList.remove('busy'); }
     };
   };
