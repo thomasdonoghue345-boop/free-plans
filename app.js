@@ -1332,3 +1332,20 @@ function openAddSlot() {
   });
 }
 addEventListener('pagehide', () => { if (dirty && planId) saveSlots(false); });
+
+// New version out? Reload when the app comes back on screen (not mid-edit).
+const BUILD = document.documentElement.dataset.v || '';
+let lastCheck = 0;
+async function checkUpdate() {
+  if (!BUILD || BUILD === 'dev' || Date.now() - lastCheck < 20000) return;
+  lastCheck = Date.now();
+  try {
+    const { v } = await (await fetch('/api/v', { cache: 'no-store' })).json();
+    if (!v || v === BUILD || sessionStorage.getItem('freeV') === v) return;
+    if (dirty || painting || document.querySelector('.sheet-wrap')) return;
+    sessionStorage.setItem('freeV', v); location.reload();
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
+addEventListener('pageshow', (e) => { if (e.persisted) checkUpdate(); });
+setTimeout(checkUpdate, 1500);

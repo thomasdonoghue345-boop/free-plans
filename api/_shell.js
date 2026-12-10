@@ -1,10 +1,13 @@
 // HTML shell, with per-plan share-preview tags (Snapchat, iMessage, WhatsApp read these).
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// This deploy's version. Asset URLs carry it so phones can't keep running old code.
+export const V = String(process.env.VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_DEPLOYMENT_ID || 'dev').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'dev';
+
 export function shell({ title, desc, url, image, meta }) {
   const json = JSON.stringify(meta || null).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
-<html lang="en-GB">
+<html lang="en-GB" data-v="${V}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -32,13 +35,13 @@ export function shell({ title, desc, url, image, meta }) {
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app.css">
-<link rel="modulepreload" href="/app.js">
+<link rel="stylesheet" href="/v/${V}/app.css">
+<link rel="modulepreload" href="/v/${V}/app.js">
 <script>window.__META=${json}</script>
 </head>
 <body>
 <div id="app"><div class="boot"><div class="logo">FREE<span>?</span></div></div></div>
-<script type="module" src="/app.js"></script>
+<script type="module" src="/v/${V}/app.js"></script>
 </body>
 </html>`;
 }
