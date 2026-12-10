@@ -194,7 +194,7 @@ function renderNoStorage() {
 // ---------- auth form ----------
 function authFormHTML(mode, opts = {}) {
   const signup = mode === 'signup';
-  return `<form class="auth" data-mode="${mode}" novalidate>
+  return `<form class="auth" data-mode="${mode}" method="post" novalidate>
     ${signup ? `<label class="lbl" for="au-name">${opts.nameLabel || 'What’s your name?'}</label>
     <input id="au-name" class="in huge" name="name" maxlength="20" autocomplete="given-name" placeholder="Your name" enterkeyhint="next" required>` : `<h2 class="sheet-h">Welcome back 👋</h2>`}
     <div class="more ${signup && !opts.open ? 'collapsed' : ''}">
@@ -211,7 +211,7 @@ function bindAuth(root, opts, onDone) {
     root.innerHTML = authFormHTML(mode, opts);
     const f = $('form', root);
     const more = $('.more', f);
-    const nm = f.name;
+    const nm = f.elements.namedItem('name'); // null on the login form (f.name would be the form's own name string)
     nm?.addEventListener('input', () => { if (nm.value.trim()) more.classList.remove('collapsed'); });
     $('[data-swap]', f).onclick = () => mount(mode === 'signup' ? 'login' : 'signup');
     f.onsubmit = async (e) => {
