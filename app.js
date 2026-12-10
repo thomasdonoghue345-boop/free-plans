@@ -393,6 +393,7 @@ function renderCreate() {
       <div class="name-row"><button type="button" class="emo-big" id="emoBtn" aria-label="Pick emoji">${st.emoji}</button>
         <input class="in huge" id="planName" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required></div>
       <div class="emo-row" id="emoRow">${PLAN_EMOJIS.map((e) => `<button type="button" class="emo ${e === st.emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
+      <label class="emo-any" id="emoAny">Or any emoji<input class="in" id="emoIn" maxlength="16" placeholder="Tap, then 😀 on your keyboard" autocomplete="off" enterkeyhint="done"></label>
       <div class="lbl">When</div>
       <div class="seg" id="range">
         <button type="button" data-d="one">One day</button><button type="button" data-d="7">7 days</button><button type="button" data-d="14" class="on">14 days</button><button type="button" data-d="30">30 days</button><button type="button" data-d="x">Pick</button>
@@ -402,10 +403,8 @@ function renderCreate() {
         <label id="toLbl">To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
       </div>
       <div class="range-txt" id="rangeTxt"></div>
-      <div class="lbl">Slots</div>
-      <div class="seg" id="style"><button type="button" data-s="parts" class="on">Day · Aft · Eve · Late</button><button type="button" data-s="hourly">Hourly</button></div>
-      <div class="lbl">Colour</div>
-      <div class="swatches" id="sw">${Object.entries(ACCENTS).map(([k, v]) => `<button type="button" data-a="${k}" class="${k === st.accent ? 'on' : ''}" style="--c:${v}" aria-label="${k}"></button>`).join('')}</div>
+      <div id="slotsBox"><div class="lbl">Slots</div>
+      <div class="seg" id="style"><button type="button" data-s="parts" class="on">Day · Aft · Eve · Late</button><button type="button" data-s="hourly">Hourly</button></div></div>
       <div class="err"></div>
       <button class="btn big" type="submit">Create plan →</button>
     </form>${footer}</div>`;
@@ -416,7 +415,7 @@ function renderCreate() {
     const t = e.target.closest('button');
     if (!t) return;
     if (t.dataset.act === 'back') return go('/');
-    if (t.id === 'emoBtn') { $('#emoRow').classList.toggle('open'); return; }
+    if (t.id === 'emoBtn') { const o = $('#emoRow').classList.toggle('open'); $('#emoAny').classList.toggle('open', o); return; }
     if (t.dataset.emo) { st.emoji = t.dataset.emo; $('#emoBtn').textContent = st.emoji; $$('#emoRow .emo').forEach((b) => b.classList.toggle('on', b === t)); pop(t); pop($('#emoBtn')); }
     if (t.dataset.d) {
       $$('#range button').forEach((b) => b.classList.toggle('on', b === t));
@@ -425,13 +424,22 @@ function renderCreate() {
       $('#dates').classList.toggle('one', st.one);
       $('#toLbl').hidden = st.one;
       $('#fromTxt').textContent = st.one ? 'Which day?' : 'From';
+      $('#slotsBox').hidden = st.one;
       if (st.one) { st.end = st.start; f.end.value = st.end; }
       else if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
       rangeTxt();
     }
     if (t.dataset.s) { st.style = t.dataset.s; $$('#style button').forEach((b) => b.classList.toggle('on', b === t)); }
-    if (t.dataset.a) { st.accent = t.dataset.a; setAccent(st.accent); $$('#sw button').forEach((b) => b.classList.toggle('on', b === t)); pop(t); }
   };
+  $('#emoIn').oninput = (e) => {
+    const emo = lastEmoji(e.target.value);
+    e.target.value = emo;
+    if (!emo) return;
+    st.emoji = emo; $('#emoBtn').textContent = emo;
+    $$('#emoRow .emo').forEach((b) => b.classList.toggle('on', b.dataset.emo === emo));
+    pop($('#emoBtn'));
+  };
+  $('#emoIn').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
   f.start.onchange = f.end.onchange = () => {
     st.start = f.start.value || st.start; st.end = f.end.value || st.end;
     if (st.one || st.end < st.start) st.end = st.start;
@@ -446,7 +454,7 @@ function renderCreate() {
       const btn = $('button[type=submit]', f);
       btn.disabled = true;
       try {
-        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.style });
+        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style });
         history.pushState({}, '', link(`/p/${id}`));
         await openPlan(id);
         openShare(true);
@@ -456,6 +464,13 @@ function renderCreate() {
     openSheet(`<h2 class="sheet-h">Last bit — who are you?</h2><div class="authbox"></div>`, (s, close) =>
       bindAuth($('.authbox', s), { nameLabel: 'Your name', cta: 'Create plan →', open: true }, () => { close(); doCreate(); }));
   };
+}
+// The last emoji in some typed text ('' if none). Keeps flags and skin tones whole.
+function lastEmoji(s) {
+  const parts = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s), (x) => x.segment)
+    : Array.from(s);
+  return parts.reverse().find((g) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(g)) || '';
 }
 function pop(el) { if (!el) return; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
 

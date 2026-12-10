@@ -78,6 +78,9 @@ input[type=date].in, input[type=time].in { min-width: 0; display: block; }
 
 .emo-row { display: none; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -4px -2px 0; }
 .emo-row.open { display: flex; }
+.emo-any { display: none; align-items: center; gap: 10px; font-size: 13px; color: var(--mut); margin-top: -2px; }
+.emo-any.open { display: flex; }
+.emo-any .in { flex: 1; min-width: 0; height: 44px; font-size: 16px; }
 .emo-row::-webkit-scrollbar { display: none; }
 .emo { flex: none; width: 48px; height: 48px; border-radius: 14px; font-size: 26px; background: var(--card2); border: 1px solid var(--line); }
 .emo.on { background: rgba(var(--acr), .18); border-color: var(--ac); }
