@@ -277,12 +277,13 @@ function heroGrid() {
 async function renderHome() {
   setAccent('volt');
   document.title = 'FREE?';
-  app.innerHTML = `<div class="screen home">
+  app.innerHTML = `<div class="screen home ${ME ? 'authed' : ''}">
     <header class="home-top"><div class="logo">FREE<span>?</span></div>
       ${ME ? `<button class="chip" data-act="me">${av({ user_id: ME.id, name: ME.name }, 0, 'sm')} ${esc(ME.name)}</button>` : `<button class="chip" data-act="login">Log in</button>`}</header>
     <section class="home-hero">${heroGrid()}<h1>When’s everyone free?</h1></section>
     <button class="btn big" data-act="new">Start a plan ⚡</button>
     <div id="myplans" class="plans"></div>
+    <div id="crew"></div>
     ${footer}</div>`;
   app.onclick = async (e) => {
     const a = e.target.closest('[data-act]')?.dataset.act;
@@ -303,10 +304,22 @@ async function renderHome() {
   stopHomeWatch();
   if (!ME) { $('#myplans').innerHTML = `<p class="muted small home-hint">Log in to see everyone’s plans</p>`; return; }
   const tok = homeTok;
+  fillCrew();
   await fillPlans(true);
   if (tok !== homeTok || !$('#myplans')) return;
   let t = null;
   homeUnwatch = B.watchPlans?.(() => { clearTimeout(t); t = setTimeout(() => fillPlans(false), 400); }) || null;
+}
+// Everyone who's signed up — they're all in every plan.
+async function fillCrew() {
+  try {
+    const people = await B.people();
+    const box = $('#crew');
+    if (!box || !people.length) return;
+    people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
+    box.innerHTML = `<h2 class="sec">The crew · ${people.length}</h2><div class="crew">${people.map((u, i) =>
+      `<span class="crew-p">${av({ user_id: u.id, name: u.name }, i)}<small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>`;
+  } catch (e) { console.error(e); }
 }
 async function fillPlans(animate) {
   try {

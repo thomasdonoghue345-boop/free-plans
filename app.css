@@ -346,3 +346,10 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .pr-main { min-width: 0; }
 .pr-main small { overflow-wrap: anywhere; }
 .plan-row { max-width: 100%; min-width: 0; }
+#crew { margin-top: 8px; }
+.crew { display: flex; flex-wrap: wrap; gap: 14px 10px; }
+.crew-p { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 60px; }
+.crew-p small { font-size: 12px; color: var(--mut); max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home.authed .hero-grid { display: none; }
+.home.authed .home-hero { padding-top: 6px; }
+.home.authed .home-hero h1 { font-size: clamp(30px, 9vw, 40px); }

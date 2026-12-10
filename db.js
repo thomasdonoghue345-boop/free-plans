@@ -80,6 +80,7 @@ async function supabaseBackend(cfg) {
       const { count } = await sb.from('profiles').select('id', { count: 'exact', head: true });
       return rows.map(({ members, ...p }) => summarize(p, members, count || 0, cur.id));
     },
+    async people() { need(); return ok(await sb.from('profiles').select('id, name').order('created_at')); },
     watchPlans(cb) {
       const ch = sb.channel('home-' + Math.random().toString(36).slice(2));
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans' }, cb);
@@ -212,6 +213,7 @@ function demoBackend() {
         .map((p) => summarize(p, db.members.filter((m) => m.plan_id === p.id), people, cur.id)));
     },
     watchPlans(cb) { subs.add(cb); return () => subs.delete(cb); },
+    async people() { need(); return Object.entries(db.profiles).map(([id, name]) => ({ id, name })); },
     async myPlans() {
       need();
       const ids = new Set(db.members.filter((m) => m.user_id === cur.id).map((m) => m.plan_id));
