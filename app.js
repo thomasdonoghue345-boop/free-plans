@@ -315,8 +315,9 @@ function renderCreate() {
   app.innerHTML = `<div class="screen create">
     <header class="bar"><button class="icon" data-act="back" aria-label="Back">‹</button><b>New plan</b><span></span></header>
     <form id="cf" class="form" novalidate>
-      <div class="name-row"><button type="button" class="emo-big" id="emoBtn">${st.emoji}</button>
-        <input class="in huge" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required></div>
+      <label class="lbl" for="planName">What’s the plan?</label>
+      <div class="name-row"><button type="button" class="emo-big" id="emoBtn" aria-label="Pick emoji">${st.emoji}</button>
+        <input class="in huge" id="planName" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required></div>
       <div class="emo-row" id="emoRow">${PLAN_EMOJIS.map((e) => `<button type="button" class="emo ${e === st.emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
       <div class="lbl">When</div>
       <div class="seg" id="range">
