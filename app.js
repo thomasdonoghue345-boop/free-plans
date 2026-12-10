@@ -282,9 +282,12 @@ async function renderHome() {
     const a = e.target.closest('[data-act]')?.dataset.act;
     if (a === 'new') renderCreate();
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
-    if (a === 'me') openSheet(`<h2 class="sheet-h">${esc(ME.name)}</h2>
-      <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}"><button class="btn">Change name</button></form>
-      <button class="btn ghost" data-out>Log out</button>`, (s, close) => {
+    if (a === 'me') openSheet(`<div class="center-s">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}
+      <h2 class="sheet-h">You’re logged in ✅</h2><p class="muted">${esc(ME.name)}${ME.email ? ` · ${esc(ME.email)}` : ''}</p>
+      <button class="btn big" data-act="close">Done</button>
+      <details class="rn"><summary>Change your name</summary>
+      <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}" aria-label="New name"><button class="btn">Save name</button></form></details>
+      <button class="link" data-out>Log out</button></div>`, (s, close) => {
       $('#rn', s).onsubmit = async (ev) => { ev.preventDefault(); const n = ev.target.n.value.trim(); if (!n) return; try { await B.rename(n); ME = B.me(); close(); renderHome(); } catch (er) { fail(er); } };
       $('[data-out]', s).onclick = async () => { await B.signOut(); ME = null; close(); renderHome(); };
     });

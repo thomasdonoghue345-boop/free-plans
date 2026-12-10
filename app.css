@@ -317,3 +317,9 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 .best h2.long, .locked-card h2.long { font-size: clamp(21px, 6.4vw, 27px); }
+
+.av.lg { --s: 64px; font-size: 24px; }
+.rn { width: 100%; text-align: left; }
+.rn summary { cursor: pointer; color: var(--mut); font-size: 15px; padding: 10px 0; text-align: center; list-style: none; }
+.rn summary::-webkit-details-marker { display: none; }
+.rn[open] summary { color: var(--ink); }

@@ -31,7 +31,7 @@ async function supabaseBackend(cfg) {
   const profile = async (u) => {
     if (!u) return null;
     const { data } = await sb.from('profiles').select('name').eq('id', u.id).maybeSingle();
-    return { id: u.id, name: data?.name || u.user_metadata?.name || 'You' };
+    return { id: u.id, name: data?.name || u.user_metadata?.name || 'You', email: u.email || '' };
   };
   cur = await profile((await sb.auth.getSession()).data.session?.user);
 
@@ -44,7 +44,7 @@ async function supabaseBackend(cfg) {
       const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name } } });
       if (error) throw error;
       if (!data.session) return { confirm: true };
-      cur = { id: data.user.id, name };
+      cur = { id: data.user.id, name, email: data.user.email || email };
       return cur;
     },
     async signIn(email, password) {
