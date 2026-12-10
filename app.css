@@ -325,3 +325,8 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .rn[open] summary { color: var(--ink); }
 .link.del-plan { color: #ff6b6b; font-size: 14px; margin-top: 18px; opacity: .85; }
 .btn.danger-solid { background: #ff4d4d; color: #fff; box-shadow: none; }
+.dock-row { display: flex; gap: 10px; align-items: stretch; }
+.dock-row .done { flex: 1; }
+.btn.undo { flex: none; width: auto; padding: 0 18px; background: var(--card2); color: var(--ink); border: 1px solid var(--line); box-shadow: none; font-size: 15px; }
+.btn.undo[hidden] { display: none; }
+#grid.painting .cell { transform: scale(.97); }

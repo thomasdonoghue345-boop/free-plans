@@ -166,7 +166,7 @@ function route() {
 }
 
 function leavePlan() {
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer); undoStack.length = 0;
   // Unsaved taps belong to the plan being left — save them there, never into the next plan.
   if (dirty && planId && B) B.saveMe(planId, { slots: { ...mySlots } }).catch(() => {});
   unwatch?.(); unwatch = null; P = null; planId = null; dirty = false; mySlots = {};
@@ -441,7 +441,7 @@ function applyData(d, first = false) {
   const wasLocked = P?.plan.locked?.locked_at;
   P = d;
   const mine = P.members.find((m) => m.user_id === ME.id);
-  if (first || !dirty) mySlots = { ...(mine?.slots || {}) };
+  if (first || (!dirty && !painting)) mySlots = { ...(mine?.slots || {}) };
   setAccent(P.plan.accent);
   document.title = `${P.plan.emoji} ${P.plan.name}`;
   const lk = P.plan.locked?.locked_at;
@@ -616,7 +616,7 @@ function whenHTML() {
   const cks = customKeys();
   return `
     <div class="me-row">${av({ user_id: ME.id, name: ME.name })}<input class="in note" id="note" maxlength="60" placeholder="Add a note… (free after 8, can drive)" value="${esc(mine?.note || '')}" enterkeyhint="done"></div>
-    ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>drag to paint</span></div>` : ''}
+    ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>hold or swipe sideways to paint</span></div>` : ''}
     ${grid}
     <div class="xtra">
       ${cks.length ? `<div class="sec">Suggested times</div><div class="xgrid grid2">${cks.map((k) => cellHTML(k, top, `<span class="xl"><b>${esc(fmtDay(slotInfo(k).date))}</b><small>${esc(fmtTime(slotInfo(k).time))}</small></span>`)).join('')}</div>` : ''}
@@ -625,7 +625,8 @@ function whenHTML() {
 }
 function dockHTML() {
   const done = me()?.done && !dirty;
-  return `<button class="btn big done ${done ? 'saved' : ''}" data-act="done">${done ? 'Saved ✓' : 'Done 👊'}</button>`;
+  return `<div class="dock-row"><button class="btn undo" data-act="undo" aria-label="Undo" ${undoStack.length ? '' : 'hidden'}>↩︎ Undo</button>
+    <button class="btn big done ${done ? 'saved' : ''}" data-act="done">${done ? 'Saved ✓' : 'Done 👊'}</button></div>`;
 }
 function nextState(s) { return s === 0 ? 1 : s === 1 ? 2 : 0; }
 function updateCellEl(el) {
@@ -640,28 +641,47 @@ function updateCellEl(el) {
   pop(el);
 }
 function setSlot(k, st) {
-  if (st) mySlots[k] = st; else delete mySlots[k];
+  dirty = true; if (st) mySlots[k] = st; else delete mySlots[k];
   $$(`.cell[data-k="${CSS.escape(k)}"]`).forEach(updateCellEl);
 }
+// Touch rules (so scrolling never ticks anything):
+//  - quick tap = cycle one slot
+//  - finger moves up/down first = it's a scroll, nothing changes
+//  - drag sideways, or hold ~0.3s then drag any way = paint
+//  - touching to stop a scroll that's still gliding = ignored
+let lastScroll = 0;
+const undoStack = [];
+document.addEventListener('scroll', () => {
+  lastScroll = performance.now();
+  if (painting && !painting.on) { clearTimeout(painting.timer); painting = null; }
+}, { capture: true, passive: true });
 function bindGrid() {
   const grid = $('#grid');
   if (!grid) return;
   const area = $('#main');
   const cellAt = (x, y) => { const el = document.elementFromPoint(x, y)?.closest?.('.cell'); return el && !el.disabled ? el : null; };
-  const start = () => { painting.on = true; painting.st = nextState(mySlots[painting.k] || 0); setSlot(painting.k, painting.st); painting.done.add(painting.k); buzz(6); };
+  const start = () => {
+    painting.on = true; painting.before = { ...mySlots };
+    painting.st = nextState(mySlots[painting.k] || 0); setSlot(painting.k, painting.st); painting.done.add(painting.k);
+    grid.classList.add('painting'); buzz(8);
+  };
   area.onpointerdown = (e) => {
     const c = e.target.closest('.cell');
     if (!c || c.disabled || e.button > 0) return;
+    if (performance.now() - lastScroll < 250) { painting = null; return; } // this touch just stops a glide
     painting = { k: c.dataset.k, on: false, st: 0, done: new Set(), x: e.clientX, y: e.clientY };
-    painting.timer = setTimeout(() => { if (painting && !painting.on) start(); }, 230);
+    painting.timer = setTimeout(() => { if (painting && !painting.on) start(); }, 300);
   };
   area.onpointermove = (e) => {
     if (!painting) return;
-    if (!painting.on && Math.hypot(e.clientX - painting.x, e.clientY - painting.y) < 6) return;
+    if (!painting.on) {
+      const dx = Math.abs(e.clientX - painting.x), dy = Math.abs(e.clientY - painting.y);
+      if (dy > 8 && dy >= dx) { clearTimeout(painting.timer); painting = null; return; } // scrolling
+      if (dx > 12 && dx > dy * 1.5) start(); // sideways drag
+      else return;
+    }
     const c = cellAt(e.clientX, e.clientY);
-    if (!c) return;
-    if (!painting.on) { if (c.dataset.k === painting.k) return; start(); }
-    if (!painting.done.has(c.dataset.k)) { painting.done.add(c.dataset.k); setSlot(c.dataset.k, painting.st); buzz(4); }
+    if (c && !painting.done.has(c.dataset.k)) { painting.done.add(c.dataset.k); setSlot(c.dataset.k, painting.st); buzz(4); }
   };
   area.ontouchmove = null;
   area.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -672,18 +692,31 @@ function endPaint(cancel) {
   clearTimeout(painting.timer);
   const p = painting;
   painting = null;
-  if (!p.on && !cancel) { setSlot(p.k, nextState(mySlots[p.k] || 0)); buzz(6); }
-  if (p.on || !cancel) slotsChanged();
+  $('#grid')?.classList.toggle('painting', false);
+  if (!p.on && cancel) return;
+  pushUndo(p.on ? p.before : { ...mySlots });
+  if (!p.on) { setSlot(p.k, nextState(mySlots[p.k] || 0)); buzz(6); }
+  slotsChanged();
 }
 addEventListener('pointerup', () => endPaint(false));
 addEventListener('pointercancel', () => endPaint(true));
+function pushUndo(snap) { undoStack.push(snap); if (undoStack.length > 30) undoStack.shift(); }
+function undoSlots() {
+  const snap = undoStack.pop();
+  if (!snap) return;
+  const keys = new Set([...Object.keys(snap), ...Object.keys(mySlots)]);
+  mySlots = { ...snap };
+  keys.forEach((k) => $$(`.cell[data-k="${CSS.escape(k)}"]`).forEach(updateCellEl));
+  buzz(6); slotsChanged();
+}
 
 function slotsChanged() {
   dirty = true;
   const d = $('.done'); if (d) { d.classList.remove('saved'); d.textContent = 'Done 👊'; }
   $('.legend')?.remove();
+  const u = $('.undo'); if (u) u.hidden = !undoStack.length;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveSlots(false), 1200);
+  saveTimer = setTimeout(function later() { if (painting) saveTimer = setTimeout(later, 500); else saveSlots(false); }, 1200);
   setTimeout(() => { $('#pin').innerHTML = pinHTML(); }, 0);
 }
 async function saveSlots(markDone) {
@@ -692,7 +725,7 @@ async function saveSlots(markDone) {
   try {
     await B.saveMe(planId, markDone ? { slots: snapshot, done: true } : { slots: snapshot });
     const m = me(); if (m) { m.slots = snapshot; if (markDone) m.done = true; }
-    if (JSON.stringify(snapshot) === JSON.stringify(mySlots)) dirty = false;
+    if (!painting && JSON.stringify(snapshot) === JSON.stringify(mySlots)) dirty = false;
     return true;
   } catch (e) { fail(e); return false; }
 }
@@ -1094,6 +1127,7 @@ function bindPlanEvents() {
       }
       else if (a === 'lock') openLockConfirm(t.dataset.k, t.dataset.idea);
       else if (a === 'removePlan') openRemovePlan();
+      else if (a === 'undo') undoSlots();
       else if (a === 'unlock') { await B.updatePlan(planId, { locked: null }); await reload(); renderPlan(); }
       else if (a === 'copyMsg') copy(lockedMessage(), 'Message copied 💬');
       else if (a === 'card') openCard();
