@@ -433,3 +433,71 @@ begin
 end $$;
 revoke all on function public.save_push(text, text, text), public.drop_push(text), public.nudge(text) from public, anon;
 grant execute on function public.save_push(text, text, text), public.drop_push(text), public.nudge(text) to authenticated;
+
+-- ================= Weather place, repeating plans, photo dump =================
+
+-- Plan extras: where it is (for the weather) and whether it repeats. ------------------
+alter table public.plans add column if not exists place jsonb check (place is null or (jsonb_typeof(place) = 'object' and length(place::text) < 400));
+alter table public.plans add column if not exists repeat text check (repeat in ('week', '2weeks'));
+alter table public.plans add column if not exists next_plan text;
+
+-- Once a repeating plan is over, the next one appears (same crew, same maker, everyone starts fresh).
+-- Anyone in the crew opening the app sets this off; it only ever makes each next plan once.
+create or replace function public.roll_repeats(c text) returns int
+language plpgsql security definer set search_path = '' as $$
+declare r record; made int := 0; step int; k int; nid text; today date := (now() at time zone 'Europe/London')::date;
+begin
+  if not public.in_crew(c) then return 0; end if;
+  for r in select * from public.plans
+           where crew_id = c and repeat is not null and next_plan is null and end_date < today
+           for update skip locked loop
+    step := case r.repeat when '2weeks' then 14 else 7 end;
+    k := greatest(1, ceil((today - r.end_date)::numeric / step)::int);
+    nid := substr(md5(gen_random_uuid()::text), 1, 10);
+    insert into public.plans (id, creator, creator_name, name, emoji, accent, start_date, end_date, slot_style, crew_id, repeat, place)
+    values (nid, r.creator, r.creator_name, r.name, r.emoji, r.accent, r.start_date + k * step, r.end_date + k * step, r.slot_style, r.crew_id, r.repeat, r.place);
+    update public.plans set next_plan = nid where id = r.id;
+    made := made + 1;
+  end loop;
+  return made;
+end $$;
+revoke all on function public.roll_repeats(text) from public, anon;
+grant execute on function public.roll_repeats(text) to authenticated;
+
+-- Photo dump: pics from the plan, only the plan's crew can see them. ------------------
+create table if not exists public.photos (
+  id uuid primary key default gen_random_uuid(),
+  plan_id text not null references public.plans on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  path text not null unique check (char_length(path) < 200),
+  created_at timestamptz not null default now()
+);
+create index if not exists photos_plan on public.photos (plan_id);
+alter table public.photos enable row level security;
+drop policy if exists "photos read" on public.photos;
+create policy "photos read" on public.photos for select to authenticated using (public.in_plan(plan_id));
+drop policy if exists "photos add" on public.photos;
+create policy "photos add" on public.photos for insert to authenticated
+  with check (user_id = auth.uid() and public.in_plan(plan_id) and path like plan_id || '/' || auth.uid()::text || '/%');
+drop policy if exists "photos remove" on public.photos;
+create policy "photos remove" on public.photos for delete to authenticated using (user_id = auth.uid() or public.plan_boss(plan_id));
+alter table public.photos replica identity full;
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'photos') then
+    alter publication supabase_realtime add table public.photos;
+  end if;
+end $$;
+
+-- The files: a private bucket, folders are plan/person/photo.jpg
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('photos', 'photos', false, 3145728, array['image/jpeg']) on conflict (id) do nothing;
+drop policy if exists "free photos read" on storage.objects;
+create policy "free photos read" on storage.objects for select to authenticated
+  using (bucket_id = 'photos' and public.in_plan((storage.foldername(name))[1]));
+drop policy if exists "free photos add" on storage.objects;
+create policy "free photos add" on storage.objects for insert to authenticated
+  with check (bucket_id = 'photos' and public.in_plan((storage.foldername(name))[1]) and (storage.foldername(name))[2] = auth.uid()::text);
+drop policy if exists "free photos remove" on storage.objects;
+create policy "free photos remove" on storage.objects for delete to authenticated
+  using (bucket_id = 'photos' and ((storage.foldername(name))[2] = auth.uid()::text or public.plan_boss((storage.foldername(name))[1])));

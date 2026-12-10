@@ -174,6 +174,8 @@ let hourDay = null;
 const openComments = new Set();
 let painting = null, pendingRender = false, cdTimer = null;
 let prevNums = {};
+let PICS = null, picsUnwatch = null, UPL = null;
+const PURL = new Map(); // photo path -> { u: link, exp }
 
 const hasStoredSession = () => { try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k) || k === 'free_demo_me'); } catch { return false; } };
 const footer = `<footer class="foot">built with Claude ✦</footer>`;
@@ -202,7 +204,7 @@ function leavePlan() {
   clearTimeout(saveTimer); undoStack.length = 0;
   // Unsaved taps belong to the plan being left — save them there, never into the next plan.
   if (dirty && planId && B) B.saveMe(planId, { slots: { ...mySlots } }).catch(() => {});
-  unwatch?.(); unwatch = null; P = null; planId = null; dirty = false; mySlots = {};
+  unwatch?.(); unwatch = null; picsUnwatch?.(); picsUnwatch = null; PICS = null; P = null; planId = null; dirty = false; mySlots = {};
   clearInterval(cdTimer); openComments.clear(); hourDay = null; tab = 'when';
 }
 
@@ -316,6 +318,7 @@ async function renderHome() {
     ${ME ? '<div id="crewbar" class="crewbar"></div>' : ''}
     <button class="btn big" data-act="new">Start a plan ⚡</button>
     <div id="alerts"></div>
+    <div id="dump"></div>
     <div id="myplans" class="plans"></div>
     <div id="crew"></div>
     ${footer}</div>`;
@@ -329,6 +332,8 @@ async function renderHome() {
     if (a === 'alertsOn') { if (await alertsOn()) fillAlerts(); }
     if (a === 'alertsHow') openAlertsHow(e.target.closest('[data-st]')?.dataset.st);
     if (a === 'alertsX') { ls.set('alertsX', 1); $('#alerts').innerHTML = ''; }
+    if (a === 'dumpX') { ls.set('picsX_' + e.target.closest('[data-id]').dataset.id, 1); $('#dump').innerHTML = ''; }
+    if (a === 'board') openBoard();
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
     if (a === 'me') openSheet(`<div class="center-s"><label class="av-pick">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}<span class="av-cam">📷</span><input type="file" accept="image/*" id="avFile" hidden></label>
       <small class="muted">Tap to ${AV.has(ME.id) ? 'change' : 'add'} your photo</small>
@@ -359,6 +364,7 @@ async function renderHome() {
   fillCrewBar();
   fillAlerts();
   syncAlerts();
+  if (CREW) { await B.rollRepeats?.(CREW.id).catch(() => 0); if (tok !== homeTok) return; }
   loadAvatars().finally(() => {
     if (tok !== homeTok) return;
     fillCrew();
@@ -406,7 +412,7 @@ async function fillCrew() {
     const people = await B.people(CREW.id);
     if (!$('#crew') || !people.length) return;
     people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
-    box.innerHTML = `<h2 class="sec">In the crew · ${people.length}</h2><div class="crew">${people.map((u, i) =>
+    box.innerHTML = `<div class="sec-row"><h2 class="sec">In the crew · ${people.length}</h2><button class="chip sm" data-act="board">🏆 Flake board</button></div><div class="crew">${people.map((u, i) =>
       `<span class="crew-p">${av({ user_id: u.id, name: u.name }, i)}<small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>`;
   } catch (e) { console.error(e); }
 }
@@ -419,6 +425,7 @@ async function openCrewSheet() {
     <div class="cs-top"><span class="cs-emo">👥</span><h2 class="sheet-h">${esc(CREW.name)}</h2><button class="icon sm" data-rename aria-label="Rename crew">✏️</button></div>
     <form class="form cs-rename" id="crewRename" hidden><input class="in" name="n" maxlength="40" value="${esc(CREW.name)}" aria-label="Crew name" autocomplete="off"><button class="btn">Save</button></form>
     <button class="btn big" data-invite>Invite mates 🔗</button>
+    <button class="btn ghost" data-board>🏆 Flake board</button>
     <div class="sec">In the crew · ${people.length}</div>
     <div class="cs-list">${people.map((p, i) => `<div class="mrow" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
       <span class="m-main"><b>${esc(p.name)}${p.id === ME.id ? ' <small>(you)</small>' : ''}</b>${p.id === owner ? '<small>👑 Admin · made the crew</small>' : p.role === 'admin' ? '<small>⭐ Admin</small>' : ''}</span>
@@ -438,6 +445,7 @@ async function openCrewSheet() {
       try { await B.renameCrew(CREW.id, n); CREW.name = n; close(); renderHome(); toast('Crew renamed ✏️'); } catch (er) { fail(er); }
     };
     $('[data-invite]', s).onclick = then(() => openInvite());
+    $('[data-board]', s).onclick = then(openBoard);
     $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man))); });
     $('[data-reset]', s)?.addEventListener('click', async () => {
       try { CREW.code = await B.resetCode(CREW.id); close(); toast('New invite link made — old one’s dead 🔗'); setTimeout(() => openInvite(), 230); } catch (er) { fail(er); }
@@ -651,11 +659,15 @@ async function fillPlans(animate) {
     const row = (p, i) => `
       <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
         <span class="pr-emo">${esc(p.emoji)}</span>
-        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtRange(p.start_date, p.end_date))}`}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
+        <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtRange(p.start_date, p.end_date))}`}${p.repeat && p.end_date >= today ? ` · 🔁 ${esc(repeatLabel(p))}` : ''}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
           <small class="pr-count">✅ ${p.yes} in · ⏳ ${p.waiting} waiting${p.no ? ` · ❌ ${p.no} out` : ''}</small>
           ${p.end_date >= today && p.waitNames.length ? `<small class="pr-wait">Waiting on ${esc(fewNames(p.waitNames))}</small>` : ''}
           ${p.end_date >= today && p.outNames.length ? `<small class="pr-out">Can’t make it: ${esc(fewNames(p.outNames))}</small>` : ''}</span>
         ${p.end_date < today ? '' : tag[p.my]}<span class="pr-go">›</span></button>`;
+    // Photo dump reminder: the day after a locked plan you were in.
+    const due = plans.find((p) => p.locked && p.my === 'in' && !ls.get('picsX_' + p.id) && Date.now() > +p.locked.at + 3 * 3600e3 && Date.now() < +p.locked.at + 4 * 864e5);
+    const dump = $('#dump');
+    if (dump) dump.innerHTML = due ? `<div class="alert-card dump-card"><button class="dc-go" data-plan="${esc(due.id)}"><span class="ac-ic">📸</span><span class="ac-m"><b>${esc(due.emoji)} ${esc(due.name)} ${esc(wasWhen(+due.locked.at))}</b><small>Drop your pics in the photo dump</small></span><span class="pr-go">›</span></button><button class="ac-x" data-act="dumpX" data-id="${esc(due.id)}" aria-label="Hide">✕</button></div>` : '';
     box.innerHTML = (up.length ? `<h2 class="sec">Plans</h2>${up.map(row).join('')}` : '')
       + (past.length ? `<h2 class="sec">Past</h2>${past.map((p, i) => row(p, i + up.length)).join('')}` : '');
   } catch (e) { console.error(e); }
@@ -684,6 +696,10 @@ function renderCreate() {
         <label id="toLbl">To<input class="in" type="date" name="end" value="${st.end}" min="${today}"></label>
       </div>
       <div class="range-txt" id="rangeTxt"></div>
+      <div id="repBox"><div class="lbl">Repeat</div>
+      <div class="seg" id="rep"><button type="button" data-r="" class="on">Never</button><button type="button" data-r="week">Every week</button><button type="button" data-r="2weeks">Every 2 weeks</button></div></div>
+      <div class="lbl">Where? <span class="opt">optional · for the weather</span></div>
+      <div class="place-box" id="placeBox"></div>
       ${CREWS.length > 1 ? `<div class="lbl">Crew</div><div class="seg crew-seg" id="crewSeg">${CREWS.map((c) => `<button type="button" data-crew="${esc(c.id)}" class="${c.id === st.crew ? 'on' : ''}">${esc(c.name)}</button>`).join('')}</div>` : ''}
       <div id="slotsBox"><div class="lbl">Slots</div>
       <div class="seg" id="style"><button type="button" data-s="parts" class="on">Day · Aft · Eve · Late</button><button type="button" data-s="hourly">Hourly</button></div></div>
@@ -691,8 +707,22 @@ function renderCreate() {
       <button class="btn big" type="submit">Create plan →</button>
     </form>${footer}</div>`;
   const f = $('#cf');
-  const rangeTxt = () => { $('#rangeTxt').textContent = st.one ? `Just ${fmtDay(st.start)}` : `${fmtDay(st.start)} → ${fmtDay(st.end)}`; };
+  const rangeTxt = () => {
+    // Repeating only makes sense for short plans (every Friday, a weekend, a week).
+    const long = dateRange(st.start, st.end).length > 14;
+    $('#repBox').hidden = long;
+    if (long && st.repeat) { st.repeat = null; $$('#rep button').forEach((b) => b.classList.toggle('on', !b.dataset.r)); }
+    const rep = st.repeat ? ` · 🔁 ${repeatLabel({ start_date: st.start, end_date: st.end, repeat: st.repeat })}` : '';
+    $('#rangeTxt').textContent = (st.one ? `Just ${fmtDay(st.start)}` : `${fmtDay(st.start)} → ${fmtDay(st.end)}`) + rep;
+  };
   rangeTxt();
+  const drawPlace = () => {
+    const box = $('#placeBox');
+    if (!box) return;
+    if (st.place) box.innerHTML = `<div class="pl-chip">📍 <span><b>${esc(st.place.name)}</b><small>${esc(placeArea(st.place))}</small></span><button type="button" class="ac-x" data-unplace aria-label="Remove place">✕</button></div>`;
+    else placePicker(box, (pl) => { st.place = pl; drawPlace(); });
+  };
+  drawPlace();
   app.onclick = (e) => {
     const t = e.target.closest('button');
     if (!t) return;
@@ -711,6 +741,8 @@ function renderCreate() {
       else if (t.dataset.d !== 'x') { st.start = londonToday(); st.end = addDays(st.start, +t.dataset.d - 1); f.start.value = st.start; f.end.value = st.end; }
       rangeTxt();
     }
+    if (t.dataset.r !== undefined) { st.repeat = t.dataset.r || null; $$('#rep button').forEach((b) => b.classList.toggle('on', b === t)); rangeTxt(); }
+    if ('unplace' in t.dataset) { st.place = null; drawPlace(); $('#placeBox input')?.focus(); }
     if (t.dataset.crew) { st.crew = t.dataset.crew; $$('#crewSeg button').forEach((b) => b.classList.toggle('on', b === t)); }
     if (t.dataset.s) { st.style = t.dataset.s; $$('#style button').forEach((b) => b.classList.toggle('on', b === t)); }
   };
@@ -742,7 +774,8 @@ function renderCreate() {
         // First plan and no crew yet: make one for them (they can rename it and invite people).
         if (!crewId) { crewId = await B.createCrew(`${(ME?.name || 'My').split(' ')[0]}’s crew`); await loadCrews(); }
         pickCrew(crewId);
-        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style, crew_id: crewId });
+        const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style, crew_id: crewId,
+          ...(st.place ? { place: st.place } : {}), ...(st.repeat ? { repeat: st.repeat } : {}) });
         history.pushState({}, '', link(`/p/${id}`));
         await openPlan(id);
         openShare(true);
@@ -761,6 +794,94 @@ function lastEmoji(s) {
   return parts.reverse().find((g) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(g)) || '';
 }
 function pop(el) { if (!el) return; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+
+// ---------- weather (Open-Meteo: free, no key) ----------
+const WX = new Map();
+const wxKey = (pl) => `${(+pl.lat).toFixed(2)},${(+pl.lon).toFixed(2)}`;
+const placeArea = (pl) => [pl.area !== pl.name ? pl.area : '', pl.cc && pl.cc !== 'GB' ? pl.cc : ''].filter(Boolean).join(', ');
+function wxEmo(c) {
+  return c === 0 ? '☀️' : c === 1 ? '🌤️' : c === 2 ? '⛅' : c === 3 ? '☁️' : c <= 48 ? '🌫️' : c <= 57 ? '🌦️' : c <= 67 ? '🌧️' : c <= 77 ? '🌨️' : c <= 82 ? '🌧️' : c <= 86 ? '🌨️' : '⛈️';
+}
+// Forecast for a day at the plan's place (null when there's no place, it's too far ahead, or it's still loading).
+function wxDay(date, place = P?.plan.place) {
+  if (!place || !Number.isFinite(+place.lat) || !Number.isFinite(+place.lon)) return null;
+  const k = wxKey(place);
+  let w = WX.get(k);
+  if (!w) { try { w = JSON.parse(sessionStorage.getItem('wx_' + k) || 'null'); } catch {} if (w) WX.set(k, w); }
+  if (!w || (!w.pending && Date.now() - w.at > 3 * 3600e3)) fetchWx(place);
+  return w?.days?.[date] || null;
+}
+async function fetchWx(place) {
+  const k = wxKey(place), old = WX.get(k);
+  if (old?.pending) return;
+  WX.set(k, { days: {}, at: 0, ...old, pending: true });
+  let next;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${(+place.lat).toFixed(3)}&longitude=${(+place.lon).toFixed(3)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`);
+    if (!r.ok) throw new Error('weather ' + r.status);
+    const d = (await r.json()).daily || {};
+    const days = {};
+    (d.time || []).forEach((t, i) => {
+      const c = d.weather_code?.[i], mx = d.temperature_2m_max?.[i];
+      if (c != null && mx != null) days[t] = { c, max: Math.round(mx), min: Math.round(d.temperature_2m_min?.[i] ?? mx), rain: d.precipitation_probability_max?.[i] ?? null };
+    });
+    next = { at: Date.now(), days };
+    try { sessionStorage.setItem('wx_' + k, JSON.stringify(next)); } catch {}
+  } catch (e) { console.warn(e); next = { days: old?.days || {}, at: Date.now() - 2.5 * 3600e3 }; } // try again in half an hour
+  WX.set(k, next);
+  if (P?.plan.place && wxKey(P.plan.place) === k) scheduleRender();
+}
+function wxText(date, long = false) {
+  const w = wxDay(date);
+  if (!w) return '';
+  return `${wxEmo(w.c)} ${w.max}°${long ? ` / ${w.min}°` : ''}${w.rain != null && w.rain >= 20 ? ` · ${w.rain}% rain` : ''}`;
+}
+async function geocode(q) {
+  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=10&language=en&format=json`);
+  if (!r.ok) throw new Error('places ' + r.status);
+  const rs = ((await r.json()).results || []).map((x) => ({
+    name: String(x.name || '').slice(0, 60), area: String(x.admin1 || x.country || '').slice(0, 60), cc: String(x.country_code || '').slice(0, 2),
+    lat: Math.round(x.latitude * 1e4) / 1e4, lon: Math.round(x.longitude * 1e4) / 1e4,
+  }));
+  // UK first (it's a UK crew), otherwise the search's own order.
+  return rs.filter((x) => x.name && Number.isFinite(x.lat) && Number.isFinite(x.lon)).sort((a, b) => (b.cc === 'GB') - (a.cc === 'GB')).slice(0, 6);
+}
+function placePicker(box, onPick) {
+  box.innerHTML = `<input class="in" type="search" placeholder="Town or spot, e.g. Keswick" maxlength="60" autocomplete="off" enterkeyhint="search" aria-label="Search places"><div class="pl-res"></div>`;
+  const inp = $('input', box), res = $('.pl-res', box);
+  let t = null, tok = 0, list = [];
+  const run = async () => {
+    const q = inp.value.trim(), my = ++tok;
+    if (q.length < 2) { res.innerHTML = ''; return; }
+    res.innerHTML = '<div class="pl-msg">Searching…</div>';
+    try { list = await geocode(q); } catch { list = null; }
+    if (my !== tok) return;
+    res.innerHTML = !list ? '<div class="pl-msg">Can’t search right now — try again</div>' : !list.length ? '<div class="pl-msg">Nothing found — try a nearby town</div>'
+      : list.map((x, i) => `<button type="button" class="pl-opt" data-i="${i}"><span>📍</span><span><b>${esc(x.name)}</b><small>${esc(placeArea(x))}</small></span></button>`).join('');
+  };
+  inp.oninput = () => { clearTimeout(t); t = setTimeout(run, 350); };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(t); run(); } };
+  res.onclick = (e) => { const b = e.target.closest('[data-i]'); if (b && list?.[+b.dataset.i]) onPick(list[+b.dataset.i]); };
+  return inp;
+}
+function repeatLabel(p) {
+  if (!p?.repeat) return '';
+  if (p.start_date === p.end_date) {
+    const wd = new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'UTC' }).format(new Date(p.start_date + 'T12:00:00Z'));
+    return p.repeat === 'week' ? `Every ${wd}` : `Every other ${wd}`;
+  }
+  return p.repeat === 'week' ? 'Every week' : 'Every 2 weeks';
+}
+function wasWhen(t) {
+  const d = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date(t)), today = londonToday();
+  return d === today ? 'was today' : d === addDays(today, -1) ? 'was yesterday' : `was on ${dayParts(d).wd}`;
+}
+async function saveBlob(blob, name) {
+  const file = new File([blob], name, { type: blob.type || 'image/png' });
+  try { if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; } } catch (e) { if (e?.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+  toast('Saved — or hold the image');
+}
 
 // ---------- join (friend opens the link) ----------
 function renderJoinScreen(meta) {
@@ -805,7 +926,10 @@ async function openPlan(id) {
       return meta ? renderPlanGate(meta) : renderNotFound();
     }
     applyData(data, true);
+    if (tab === 'when' && P.plan.locked && planPast()) tab = 'pics';
     renderPlanShell();
+    picsUnwatch?.();
+    picsUnwatch = B.watchPhotos?.(id, () => { if (planId !== id) return; if (tab === 'pics') loadPics(true); else PICS = null; }) || null;
     loadAvatars().then(() => { if (planId === id) scheduleRender(); });
     unwatch?.();
     let t = null;
@@ -944,6 +1068,7 @@ function renderPlanShell() {
       <button data-tab="when"><span>📅</span>When</button>
       <button data-tab="ideas"><span>💡</span>Ideas<i class="dot"></i></button>
       <button data-tab="plan"><span>🔥</span>Plan</button>
+      <button data-tab="pics" hidden><span>📸</span>Pics</button>
     </nav></div>`;
   bindPlanEvents();
   renderPlan();
@@ -954,13 +1079,18 @@ function renderPlan() {
   pendingRender = false;
   $('.ph-emo').textContent = P.plan.emoji;
   $('.ph-name').textContent = P.plan.name;
+  const showPics = picsOpen();
+  if (tab === 'pics' && !showPics) tab = 'when';
+  $('.tabs [data-tab="pics"]').hidden = !showPics;
+  $('.tabs').classList.toggle('four', showPics);
   $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   if (tab === 'ideas') ls.set('seen_' + planId, new Date().toISOString());
+  if (tab === 'pics') ls.set('picsX_' + planId, 1);
   $('.tabs .dot').classList.toggle('on', tab !== 'ideas' && hasNewIdeas());
-  $('#pin').innerHTML = tab !== 'plan' ? pinHTML() : '';
+  $('#pin').innerHTML = tab === 'when' || tab === 'ideas' ? pinHTML() : '';
   const main = $('#main');
   main.className = `tab-${tab}`;
-  main.innerHTML = (tab === 'when' ? whenHTML() : tab === 'ideas' ? ideasHTML() : planHTML()) + footer;
+  main.innerHTML = (tab === 'when' ? whenHTML() : tab === 'ideas' ? ideasHTML() : tab === 'pics' ? picsHTML() : planHTML()) + footer;
   $('#dock').innerHTML = tab === 'when' ? dockHTML() : '';
   document.body.classList.toggle('has-dock', tab === 'when');
   if (tab === 'when') bindGrid();
@@ -1010,11 +1140,13 @@ function overviewHTML() {
   const out = P.members.filter((m) => m.declined);
   const rows = [];
   if (L) {
-    rows.push(`<button class="ov-row ov-best locked" data-tab="plan"><span class="ov-ic">🔒</span><span class="ov-m"><b>${esc(L.title)}</b><small>${esc(L.when)} · <span data-cd="${L.at}"></span></small></span><span class="pr-go">›</span></button>`);
+    const wx = wxText(slotInfo(L.slot).date);
+    rows.push(`<button class="ov-row ov-best locked" data-tab="plan"><span class="ov-ic">🔒</span><span class="ov-m"><b>${esc(L.title)}</b><small>${esc(L.when)}${wx ? ` · ${esc(wx)}` : ''} · <span data-cd="${L.at}"></span></small></span><span class="pr-go">›</span></button>`);
   } else if (slots[0]) {
     const s = slots[0], top = ideas[0] && ideas[0].v.score > 0 ? ideas[0] : null;
     const next = slots.slice(1, 3).map((x) => `${slotLabel(x.key)} (${x.free.length})`).join(' · ');
-    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} in${s.maybe.length ? ` · ${s.maybe.length} maybe` : ''}</small>${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
+    const wx = wxText(slotInfo(s.key).date);
+    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} in${s.maybe.length ? ` · ${s.maybe.length} maybe` : ''}${wx ? ` · ${esc(wx)}` : ''}</small>${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
       ${isBoss() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : avStack(s.free, 3, 'xs')}</div>`);
   } else {
     rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>No best time yet</b><small>Tap when you’re free below</small></span></div>`);
@@ -1290,19 +1422,60 @@ function planHTML() {
     const opts = slots.slice(0, 3).map((s, ix) => ({ s, idea: ideas[ix] && ideas[ix].v.score > 0 ? ideas[ix] : ideas[0] }));
     top = bestCard(opts[0], 0) + (opts.length > 1 ? `<div class="sec">Backups</div>${opts.slice(1).map((o, ix) => bestCard(o, ix + 1)).join('')}` : '');
   }
-  return waitHTML() + top + squadHTML();
+  return waitHTML() + top + extrasHTML() + squadHTML();
+}
+// Where it is (for the weather) and whether it repeats. The maker/admins can change both.
+function extrasHTML() {
+  const pl = P.plan.place, boss = isBoss(), rows = [];
+  const row = (act, ic, b, sm) => (boss || act === 'nextPlan'
+    ? `<button class="ov-row" data-act="${act}"><span class="ov-ic">${ic}</span><span class="ov-m"><b>${esc(b)}</b><small>${esc(sm)}</small></span><span class="pr-go">›</span></button>`
+    : `<div class="ov-row"><span class="ov-ic">${ic}</span><span class="ov-m"><b>${esc(b)}</b><small>${esc(sm)}</small></span></div>`);
+  if (pl) rows.push(row('place', '📍', pl.name, [placeArea(pl), 'weather’s for here'].filter(Boolean).join(' · ')));
+  else if (boss) rows.push(row('place', '📍', 'Add a place', 'Shows the weather on the best day'));
+  if (P.plan.next_plan) rows.push(row('nextPlan', '🔁', 'Next one’s up', repeatLabel(P.plan)));
+  else if (P.plan.repeat) rows.push(row('repeat', '🔁', repeatLabel(P.plan), 'A new one pops up once this one’s done'));
+  else if (boss && days().length <= 14) rows.push(row('repeat', '🔁', 'Make it repeat', 'Like every Friday, for the regular sesh'));
+  return rows.length ? `<div class="ov extras">${rows.join('')}</div>` : '';
+}
+function openPlaceSheet() {
+  const pl = P.plan.place;
+  openSheet(`<div class="place-s"><h2 class="sheet-h">📍 Where’s it at?</h2><p class="muted small">So everyone sees the weather on the best day.</p>
+    <div class="place-box" id="plBox"></div>${pl ? '<button class="link" data-unplace>Remove place</button>' : ''}</div>`, (s, close) => {
+    const save = async (place) => {
+      try { await B.updatePlan(planId, { place }); P.plan.place = place; close(); renderPlan(); toast(place ? `📍 ${place.name}` : 'Place removed'); } catch (e) { fail(e); }
+    };
+    placePicker($('#plBox', s), save);
+    $('[data-unplace]', s)?.addEventListener('click', () => save(null));
+  });
+}
+function openRepeatSheet() {
+  const cur = P.plan.repeat || '';
+  const lbl = (r) => repeatLabel({ ...P.plan, repeat: r });
+  const opt = (r, t) => `<button class="btn ${cur === r ? '' : 'ghost'}" data-r="${r}">${esc(t)}${cur === r ? ' ✓' : ''}</button>`;
+  openSheet(`<div class="center-s"><div class="join-emo">🔁</div><h2 class="sheet-h">Repeat this plan?</h2>
+    <p class="muted">Once it’s over, the next one pops up for the crew. Everyone starts fresh.</p>
+    <div class="rep-opts">${opt('week', lbl('week'))}${opt('2weeks', lbl('2weeks'))}${opt('', 'Don’t repeat')}</div></div>`, (s, close) => {
+    $$('[data-r]', s).forEach((b) => {
+      b.onclick = async () => {
+        const repeat = b.dataset.r || null;
+        try { await B.updatePlan(planId, { repeat }); P.plan.repeat = repeat; close(); renderPlan(); toast(repeat ? `🔁 ${repeatLabel(P.plan)}` : 'Won’t repeat'); } catch (e) { fail(e); }
+      };
+    });
+  });
 }
 function bestCard({ s, idea }, ix) {
   const must = (P.plan.must_come || []).filter((u) => !s.free.concat(s.maybe).some((m) => m.user_id === u));
   const title = idea ? idea.title : P.plan.name;
   const emo = idea?.emoji || P.plan.emoji;
   const lockBtn = isBoss() ? `<button class="btn ${ix ? 'sm ghost' : ''}" data-act="lock" data-k="${s.key}" data-idea="${idea?.id || ''}">${ix ? 'Lock 🔒' : 'Lock it in 🔒'}</button>` : '';
-  if (ix) return `<div class="backup" style="--i:${ix}"><span class="bk-emo">${esc(emo)}</span><span class="bk-main"><b>${esc(title)}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in</small></span>${lockBtn || avStack(s.free, 3, 'xs')}</div>`;
+  const wx = wxText(slotInfo(s.key).date);
+  if (ix) return `<div class="backup" style="--i:${ix}"><span class="bk-emo">${esc(emo)}</span><span class="bk-main"><b>${esc(title)}</b><small>${esc(slotLabel(s.key))} · ${s.free.length} in${wx ? ` · ${esc(wx)}` : ''}</small></span>${lockBtn || avStack(s.free, 3, 'xs')}</div>`;
   return `<div class="best">
     <div class="best-tag">🔥 Best plan</div>
     <div class="best-emo">${esc(emo)}</div>
     <h2 class="${title.length > 28 ? 'long' : ''}">${esc(title)}</h2>
     <div class="best-when">${esc(fmtDay(slotInfo(s.key).date))} <span>· ${esc(slotWhen(s.key))}</span></div>
+    ${wx ? `<div class="best-wx">${esc(wx)}<span> · 📍 ${esc(P.plan.place.name)}</span></div>` : ''}
     <div class="best-in">${avStack(s.free, 7)}<b><span data-tk="bestn">${s.free.length}</span> in</b>${s.maybe.length ? `<span class="muted">· ${s.maybe.length} maybe</span>` : ''}</div>
     ${must.length ? `<div class="warnline">⭐ ${esc(names(must.map((u) => ({ name: memberName(u) }))))} can’t make this one</div>` : ''}
     ${idea && idea.place ? `<div class="muted small">📍 ${esc(idea.place.replace(/^https:\/\/(www\.)?/, ''))}</div>` : ''}
@@ -1389,6 +1562,7 @@ function lockedHTML() {
     <div class="lk-plan">${esc(P.plan.emoji)} ${esc(P.plan.name)}</div>
     <div class="lk-date">${esc(fmtDay(si.date))}</div>
     <div class="lk-time">${esc(si.kind === 'p' ? `${si.part} · ${fmtTime(si.time)}` : fmtTime(si.time))}</div>
+    ${wxText(si.date) ? `<div class="lk-wx">${esc(wxText(si.date, true))}${P.plan.place ? ` · 📍 ${esc(P.plan.place.name)}` : ''}</div>` : ''}
     <div class="cd" data-cd="${L.at}"></div>
     ${L.place ? `<div class="muted">📍 ${/^https:\/\//.test(L.place) ? `<a href="${esc(L.place)}">${esc(L.place.replace(/^https:\/\/(www\.)?/, ''))}</a>` : esc(L.place)}</div>` : ''}
     <div class="best-in">${avStack(coming, 8)}<b>${coming.length} coming</b>${maybe.length ? `<span class="muted">· ${maybe.length} maybe</span>` : ''}</div>
@@ -1399,7 +1573,7 @@ function lockedHTML() {
     </div>
     <a class="link small" href="${esc(gcal)}" rel="noopener">Using Google Calendar? Tap here</a>
     ${isBoss() ? `<button class="link small dim" data-act="unlock">Unlock plan</button>` : ''}
-  </div>` + squadHTML();
+  </div>` + extrasHTML() + squadHTML();
 }
 function lockedMessage() {
   const { L, coming, maybe } = lockedInfo();
@@ -1407,6 +1581,7 @@ function lockedMessage() {
     `🔒 LOCKED IN: ${L.emoji ? L.emoji + ' ' : ''}${L.title}`,
     `📅 ${slotLabel(L.slot)}`,
     L.place ? `📍 ${L.place}` : '',
+    wxText(slotInfo(L.slot).date) ? `🌤️ ${wxText(slotInfo(L.slot).date)}${!L.place && P.plan.place ? ` in ${P.plan.place.name}` : ''}` : '',
     `🙌 Coming: ${coming.map((m) => m.name).join(', ') || '—'}${maybe.length ? ` (+${maybe.length} maybe)` : ''}`,
     `👉 ${absLink(`/p/${planId}`)}`,
   ].filter(Boolean).join('\n');
@@ -1536,13 +1711,7 @@ async function openCard() {
   const url = c.toDataURL('image/png');
   openSheet(`<div class="center-s card-s"><img class="story" src="${url}" alt="Story card">
     <button class="btn big" data-save>Save image</button><p class="muted small">or press and hold the image</p></div>`, (s) => {
-    $('[data-save]', s).onclick = async () => {
-      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-      const file = new File([blob], `${P.plan.name.replace(/[^\w]+/g, '-')}.png`, { type: 'image/png' });
-      try { if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; } } catch (e) { if (e?.name === 'AbortError') return; }
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; document.body.append(a); a.click(); a.remove();
-      toast('Saved — or hold the image');
-    };
+    $('[data-save]', s).onclick = async () => saveBlob(await new Promise((r) => c.toBlob(r, 'image/png')), `${P.plan.name.replace(/[^\w]+/g, '-')}.png`);
   });
 }
 
@@ -1607,6 +1776,10 @@ function bindPlanEvents() {
       else if (a === 'unlock') { await B.updatePlan(planId, { locked: null }); await reload(); renderPlan(); }
       else if (a === 'copyMsg') copy(lockedMessage(), 'Message copied 💬');
       else if (a === 'card') openCard();
+      else if (a === 'place') openPlaceSheet();
+      else if (a === 'repeat') openRepeatSheet();
+      else if (a === 'nextPlan') go(`/p/${P.plan.next_plan}`);
+      else if (a === 'pic') openPic(id);
     } catch (er) { fail(er); reload(); }
   };
   app.onsubmit = async (e) => {
@@ -1628,6 +1801,7 @@ function bindPlanEvents() {
     }
   };
   app.onchange = async (e) => {
+    if (e.target.id === 'picIn') { const files = [...(e.target.files || [])]; e.target.value = ''; uploadPics(files); return; }
     if (e.target.id === 'note') {
       const note = e.target.value.trim().slice(0, 60);
       const m = me(); if (m) m.note = note;
@@ -1636,6 +1810,231 @@ function bindPlanEvents() {
   };
   app.onkeydown = (e) => { if (e.target.id === 'note' && e.key === 'Enter') e.target.blur(); };
 }
+// ---------- photo dump ----------
+// Over = an hour or so after the locked time, or the plan's last day has gone.
+function planPast() { const L = P.plan.locked; return L ? Date.now() > +L.at + 3 * 3600e3 : P.plan.end_date < londonToday(); }
+const picsOpen = () => { const L = P.plan.locked; return planPast() || (!!L && Date.now() > +L.at - 3600e3); };
+const thumbOf = (path) => path.replace(/\.jpg$/, '_t.jpg');
+async function loadPics(force = false) {
+  const pid = planId;
+  if (!pid || !B?.photos) return;
+  if (PICS?.plan === pid && PICS.loading) { if (force) PICS.again = true; return; }
+  if (PICS?.plan === pid && PICS.list && !force) return;
+  PICS = { plan: pid, list: PICS?.plan === pid ? PICS.list : null, loading: true };
+  let list = null, err = null;
+  try {
+    const rows = await B.photos(pid);
+    const now = Date.now();
+    const need = rows.flatMap((r) => [thumbOf(r.path), r.path]).filter((p) => !(PURL.get(p)?.exp > now));
+    if (need.length) { const m = await B.photoUrls(need); for (const [p, u] of Object.entries(m)) PURL.set(p, { u, exp: now + 50 * 60e3 }); }
+    list = rows.map((r) => ({ ...r, thumb: PURL.get(thumbOf(r.path))?.u || PURL.get(r.path)?.u, url: PURL.get(r.path)?.u })).filter((r) => r.url);
+  } catch (e) { console.error(e); err = e?.message || 'error'; }
+  if (planId !== pid) return;
+  const again = PICS?.again;
+  PICS = { plan: pid, list: list || PICS?.list || [], err, loading: false };
+  if (again) return loadPics(true);
+  if (tab === 'pics') scheduleRender();
+}
+function picsHTML() {
+  const pk = PICS?.plan === planId ? PICS : null;
+  if (!pk?.list) loadPics();
+  const list = pk?.list || [], who = new Set(list.map((p) => p.user_id)).size;
+  const up = UPL?.plan === planId ? UPL : null;
+  const head = `<div class="pics-head"><div class="best-tag">📸 Photo dump</div>
+    <h2>${list.length ? `${list.length} pic${list.length > 1 ? 's' : ''}` : 'No pics yet'}</h2>
+    <p class="muted">${list.length ? `From ${who} ${who > 1 ? 'people' : 'person'}. Only your crew can see them.` : 'Drop your pics from the day. Only your crew can see them.'}</p>
+    <label class="btn big pics-add ${up ? 'busy' : ''}">${up ? `Uploading ${up.done + 1 > up.n ? up.n : up.done + 1}/${up.n}…` : '＋ Add pics'}<input type="file" accept="image/*" multiple id="picIn" hidden ${up ? 'disabled' : ''}></label></div>`;
+  if (!pk?.list) return head + '<p class="pics-msg muted">Loading pics…</p>';
+  if (pk.err === 'needs-db-update') return head + '<p class="pics-msg muted">Needs a quick database update first</p>';
+  if (!list.length) return head + '<div class="pics-empty"><span>🖼️</span><p class="muted">Be the first. The group will thank you.</p></div>';
+  return head + `<div class="pics">${list.map((p, i) => `<button class="pic" data-act="pic" data-id="${esc(p.id)}" style="--i:${Math.min(i, 12)}" aria-label="Pic ${i + 1}"><img src="${esc(p.thumb)}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>`;
+}
+function loadImg(file) {
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => res({ img, done: () => URL.revokeObjectURL(url) });
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad-image')); };
+    img.src = url;
+  });
+}
+async function jpegOf(img, max, q) {
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+  for (let qq = q; ; qq -= 0.15) {
+    const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', qq));
+    if (!b) throw new Error('bad-image');
+    if (b.size < 2.8e6 || qq < 0.4) return b;
+  }
+}
+async function uploadPics(files) {
+  const pid = planId;
+  files = files.slice(0, 30);
+  if (!files.length || UPL) return;
+  UPL = { plan: pid, n: files.length, done: 0 };
+  scheduleRender();
+  let good = 0, err = null;
+  for (const file of files) {
+    try {
+      const { img, done } = await loadImg(file);
+      try { const full = await jpegOf(img, 1600, 0.82), thumb = await jpegOf(img, 480, 0.72); await B.addPhoto(pid, full, thumb); good++; } finally { done(); }
+    } catch (e) { console.error(e); err = e; if (e?.message === 'needs-db-update') break; }
+    UPL.done++;
+    if (planId === pid) scheduleRender();
+  }
+  UPL = null;
+  ls.set('picsX_' + pid, 1);
+  if (planId === pid) { await loadPics(true); scheduleRender(); }
+  if (good) { toast(`${good} pic${good > 1 ? 's' : ''} added 📸${good < files.length ? ` · ${files.length - good} didn’t work` : ''}`); buzz(12); }
+  else toast(err?.message === 'needs-db-update' ? 'Needs a quick database update first' : err?.message === 'bad-image' ? 'Couldn’t read that pic — try a different one' : 'Didn’t upload — try again');
+}
+function openPic(id) {
+  const list = PICS?.list || [];
+  let i = list.findIndex((p) => p.id === id);
+  if (i < 0) return;
+  openSheet(`<div class="pic-s"><div class="pic-view"><img id="picBig" alt="">
+      <button class="pic-nav prev" data-nav="-1" aria-label="Previous">‹</button><button class="pic-nav next" data-nav="1" aria-label="Next">›</button></div>
+    <div class="pic-meta"><span class="pic-who" id="picWho"></span><span class="pic-acts"><button class="chip" data-save>Save</button><button class="chip danger" data-del hidden>Delete</button></span></div></div>`, (s, close) => {
+    const del = $('[data-del]', s);
+    const show = () => {
+      const p = list[i];
+      $('#picBig', s).src = p.url;
+      if (!p.blob) p.blob = fetch(p.url).then((r) => r.blob()).catch(() => null);
+      $('#picWho', s).innerHTML = `${av({ user_id: p.user_id, name: memberName(p.user_id) }, 0, 'xs')}<b>${esc(p.user_id === ME.id ? 'You' : memberName(p.user_id).split(' ')[0])}</b><small class="muted">${i + 1} / ${list.length}</small>`;
+      del.hidden = !(p.user_id === ME.id || isBoss());
+      del.textContent = 'Delete'; delete del.dataset.sure;
+      $$('[data-nav]', s).forEach((b) => { b.hidden = list.length < 2; });
+    };
+    const step = (d) => { i = (i + d + list.length) % list.length; show(); };
+    show();
+    $$('[data-nav]', s).forEach((b) => { b.onclick = () => step(+b.dataset.nav); });
+    let x0 = null;
+    const view = $('.pic-view', s);
+    view.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+    view.addEventListener('touchend', (e) => { if (x0 == null || list.length < 2) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 45) step(dx < 0 ? 1 : -1); });
+    $('[data-save]', s).onclick = async () => { const b = await list[i].blob; if (b) saveBlob(b, `${P.plan.name.replace(/[^\w]+/g, '-')}-${i + 1}.jpg`); else toast('Didn’t download — try again'); };
+    del.onclick = async () => {
+      if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = 'Tap again to delete'; return; }
+      const p = list[i];
+      del.disabled = true;
+      try {
+        await B.deletePhoto(p);
+        if (PICS?.list) PICS.list = PICS.list.filter((x) => x.id !== p.id);
+        close(); renderPlan(); toast('Pic deleted 🗑️'); loadPics(true);
+      } catch (e) { del.disabled = false; fail(e); }
+    };
+  });
+}
+
+// ---------- flake board ----------
+// Counts plans at least a day old (or locked/over). You're judged on plans made after you joined.
+function boardRows({ plans, people }) {
+  const now = Date.now(), today = londonToday();
+  const settled = plans.filter((p) => p.locked || p.end_date < today || now - Date.parse(p.created_at) > 864e5);
+  const rows = people.map((pp) => {
+    let n = 0, yes = 0, no = 0;
+    for (const p of settled) {
+      const m = p.members.find((x) => x.user_id === pp.id);
+      if (!m && Date.parse(p.created_at) < Date.parse(pp.joined_at) - 36e5) continue;
+      n++;
+      if (m?.declined) no++; else if (m?.done || p.creator === pp.id) yes++;
+    }
+    const ideas = plans.reduce((t, p) => t + (p.ideas || []).filter((x) => x.user_id === pp.id).length, 0);
+    const made = plans.filter((p) => p.creator === pp.id).length;
+    return { ...pp, n, yes, no, ghost: n - yes - no, ideas, made, score: n ? (yes + 0.35 * no) / n : -1 };
+  });
+  const most = (k, min) => { const top = Math.max(0, ...rows.map((r) => r[k])); return top >= min ? top : Infinity; };
+  const mi = most('ideas', 3), mp = most('made', 2);
+  for (const r of rows) {
+    r.badge = badgeOf(r);
+    r.extra = [r.ideas === mi ? '💡 Ideas' : '', r.made === mp ? '🗓️ Planner' : ''].filter(Boolean);
+  }
+  return rows.sort((a, b) => (b.n >= 2) - (a.n >= 2) || b.score - a.score || b.yes - a.yes || a.name.localeCompare(b.name));
+}
+function badgeOf(r) {
+  if (r.n < 2) return ['🐣', 'New'];
+  const y = r.yes / r.n, g = r.ghost / r.n, o = r.no / r.n;
+  if (y >= 0.9) return ['💯', 'Always in'];
+  if (g >= 0.5) return ['👻', 'Ghost'];
+  if (o >= 0.4) return ['🫠', 'Flaky'];
+  if (y >= 0.65) return ['🫡', 'Solid'];
+  if (g >= 0.25) return ['🐢', 'Slow'];
+  return ['🤷', 'Hit or miss'];
+}
+const medal = (i, r) => (r.n < 2 ? '·' : ['🥇', '🥈', '🥉'][i] || String(i + 1));
+async function openBoard() {
+  if (!CREW) return;
+  let rows;
+  try { rows = boardRows(await B.crewStats(CREW.id)); } catch (e) { return fail(e); }
+  const crewName = CREW.name, ready = rows.some((r) => r.n >= 2);
+  openSheet(`<div class="board-s"><div class="center-s"><div class="join-emo">🏆</div><h2 class="sheet-h">Flake board</h2><p class="muted small">👥 ${esc(crewName)} · who actually answers</p></div>
+    <div class="bd-list">${rows.map((r, i) => `<div class="bd-row ${r.n < 2 ? 'new' : ''}" style="--i:${i}"><span class="bd-rk">${medal(i, r)}</span>${av({ user_id: r.id, name: r.name }, i, 'sm')}
+      <span class="bd-m"><b>${esc(r.name)}${r.id === ME.id ? ' <small>(you)</small>' : ''}</b><small>${r.n ? `✅ ${r.yes}/${r.n} in${r.no ? ` · ❌ ${r.no}` : ''}${r.ghost ? ` · 👻 ${r.ghost}` : ''}` : 'No plans yet'}${r.extra.length ? ` · ${r.extra.join(' · ')}` : ''}</small></span>
+      <span class="bd-badge"><i>${r.badge[0]}</i><small>${esc(r.badge[1])}</small></span></div>`).join('')}</div>
+    ${ready ? '<button class="btn big" data-img>Share as image 📸</button>' : '<p class="muted small bd-note">Needs a couple of plans before it gets spicy 🌶️</p>'}
+    <p class="muted small bd-note">✅ in · ❌ can’t make it · 👻 never answered. Plans count once they’re a day old.</p></div>`, (s, close) => {
+    $('[data-img]', s)?.addEventListener('click', async () => {
+      close();
+      const c = await makeBoardCard(rows, crewName);
+      setTimeout(() => showCanvas(c, `${crewName.replace(/[^\w]+/g, '-')}-flake-board.png`, 'Flake board'), 240);
+    });
+  });
+}
+function showCanvas(c, fname, alt) {
+  openSheet(`<div class="center-s card-s"><img class="story" src="${c.toDataURL('image/png')}" alt="${esc(alt)}">
+    <button class="btn big" data-save>Save image</button><p class="muted small">or press and hold the image</p></div>`, (s) => {
+    $('[data-save]', s).onclick = async () => saveBlob(await new Promise((r) => c.toBlob(r, 'image/png')), fname);
+  });
+}
+function fitText(x, t, max) {
+  if (x.measureText(t).width <= max) return t;
+  while (t.length > 1 && x.measureText(t + '…').width > max) t = t.slice(0, -1);
+  return t + '…';
+}
+async function makeBoardCard(rows, crewName) {
+  const W = 1080, H = 1920, EMO = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('900 100px Unbounded'), document.fonts.load('600 40px Unbounded')]); } catch {}
+  const ac = ACCENTS.volt, acr = hexRgb(ac);
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  const g = x.createRadialGradient(W / 2, 330, 40, W / 2, 330, 820);
+  g.addColorStop(0, `rgba(${acr},0.5)`); g.addColorStop(0.45, `rgba(${acr},0.1)`); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.strokeStyle = 'rgba(255,255,255,0.04)'; x.lineWidth = 2;
+  for (let i = 0; i <= W; i += 90) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, H); x.stroke(); }
+  for (let j = 0; j <= H; j += 90) { x.beginPath(); x.moveTo(0, j); x.lineTo(W, j); x.stroke(); }
+  x.strokeStyle = `rgba(${acr},0.6)`; x.lineWidth = 4; roundRect(x, 48, 48, W - 96, H - 96, 56); x.stroke();
+  x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  x.fillStyle = ac; x.font = '900 52px Unbounded, Arial Black, sans-serif'; x.fillText('FREE?', W / 2, 170);
+  x.save(); x.shadowColor = ac; x.shadowBlur = 80; x.fillStyle = '#fff'; x.font = `400 190px ${EMO}`; x.fillText('🏆', W / 2, 400); x.restore();
+  x.fillStyle = '#fff'; x.font = '900 96px Unbounded, Arial Black, sans-serif'; x.fillText('FLAKE BOARD', W / 2, 540);
+  x.fillStyle = 'rgba(255,255,255,0.6)'; x.font = '600 38px Unbounded, Arial, sans-serif'; x.fillText(fitText(x, crewName, W - 240), W / 2, 605);
+  const list = rows.slice(0, 10), top = 670, room = H - 200 - top;
+  const rh = Math.min(122, Math.floor(room / Math.max(1, list.length)));
+  list.forEach((r, i) => {
+    const y = top + i * rh, h = rh - 14, mid = y + h / 2;
+    x.fillStyle = i < 3 && r.n >= 2 ? `rgba(${acr},0.12)` : 'rgba(255,255,255,0.05)'; roundRect(x, 100, y, W - 200, h, 28); x.fill();
+    const rk = medal(i, r);
+    x.textAlign = 'center'; x.fillStyle = '#fff';
+    x.font = /\d|·/.test(rk) ? '900 40px Unbounded, Arial Black, sans-serif' : `400 54px ${EMO}`; x.fillText(rk, 160, mid + 16);
+    const R = Math.min(38, h / 2 - 6);
+    x.beginPath(); x.arc(250, mid, R, 0, Math.PI * 2); x.fillStyle = `hsl(${hue(r.id)} 75% 62%)`; x.fill();
+    x.fillStyle = '#000'; x.font = `800 ${Math.round(R * 0.75)}px Unbounded, Arial Black, sans-serif`; x.fillText(initials(r.name), 250, mid + R * 0.27);
+    x.textAlign = 'left'; x.fillStyle = '#fff'; x.font = '800 40px Unbounded, Arial Black, sans-serif';
+    x.fillText(fitText(x, r.name.split(' ')[0], 330), 310, mid - 2);
+    x.fillStyle = 'rgba(255,255,255,0.55)'; x.font = '600 26px Unbounded, Arial, sans-serif';
+    x.fillText(r.n ? `${r.yes}/${r.n} in${r.ghost ? ` · ${r.ghost} ghosted` : ''}` : 'new', 310, mid + 36);
+    x.textAlign = 'right'; x.fillStyle = ac; x.font = '800 30px Unbounded, Arial Black, sans-serif';
+    x.fillText(r.badge[1].toUpperCase(), W - 210, mid + 11);
+    x.textAlign = 'center'; x.font = `400 60px ${EMO}`; x.fillStyle = '#fff'; x.fillText(r.badge[0], W - 155, mid + 21);
+  });
+  x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.35)'; x.font = '600 28px Unbounded, Arial, sans-serif';
+  x.fillText('built with Claude ✦', W / 2, H - 96);
+  return c;
+}
+
 // Nudge everyone who hasn't answered: a ping for those with alerts on, a message to copy for the rest.
 const nameList = (arr) => names(arr.map((n) => ({ name: n })));
 async function doNudge(btn) {
