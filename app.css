@@ -533,7 +533,7 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .sq-list::-webkit-scrollbar { display: none; }
 .sq-p { flex: none; width: 54px; display: grid; justify-items: center; gap: 1px; padding: 4px 0 5px; border-radius: 14px; color: inherit; transition: background .2s; }
 .sq-p b { font-size: 11.5px; font-weight: 800; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sq-p small { font-size: 10px; color: var(--mut); white-space: nowrap; }
+.sq-p small { font-size: 10px; color: var(--mut); white-space: nowrap; max-width: 54px; overflow: hidden; text-overflow: ellipsis; }
 .sq-av { position: relative; margin-bottom: 2px; }
 .sq-av .av { --s: 34px; animation: none; }
 .sq-av i { position: absolute; right: -5px; bottom: -3px; font-style: normal; font-size: 12px; line-height: 1; filter: drop-shadow(0 0 1.5px #000); }

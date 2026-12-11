@@ -1324,7 +1324,7 @@ function ovSquadHTML(w, out, locked) {
     const first = m.user_id === ME?.id ? 'You' : m.name.trim().split(/\s+/)[0];
     const n = picks(m);
     const canNudge = st === 'wait' && !m.ghost && m.user_id !== ME?.id && !locked;
-    const sub = st === 'in' ? `${n} pick${n === 1 ? '' : 's'}` : canNudge ? (wasNudged(m.user_id) ? 'nudged ✓' : 'tap to nudge') : st === 'wait' ? 'waiting' : st === 'out' ? 'can’t' : 'not on yet';
+    const sub = st === 'in' ? `${n} pick${n === 1 ? '' : 's'}` : canNudge ? (wasNudged(m.user_id) ? 'sent ✓' : 'nudge') : st === 'wait' ? 'waiting' : st === 'out' ? 'can’t' : 'not on yet';
     const badge = st === 'in' ? '✅' : st === 'wait' ? '⏳' : st === 'out' ? '❌' : '👻';
     const inner = `<span class="sq-av">${m.ghost ? `<span class="av sm ghost">${esc(initials(m.name))}</span>` : av(m, 0, 'sm')}<i>${badge}</i>${m.ghost ? '' : muteTag(m.user_id)}</span><b>${esc(first)}</b><small>${sub}</small>`;
     if (m.ghost) return `<span class="sq-p sq-${st}">${inner}</span>`;
@@ -2306,7 +2306,7 @@ async function doNudge(btn, who = null) {
   if (r.nopush.length) bits.push(`🔕 ${nameList(r.nopush)} ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on${who ? ' — message them' : ''}`);
   if (r.recent.length) bits.push(`⏳ ${nameList(r.recent)} already nudged`);
   const ok = r.pushed.length > 0;
-  label.textContent = ok ? (face ? 'nudged ✓' : 'Nudged ✓') : orig;
+  label.textContent = ok ? (face ? 'sent ✓' : 'Nudged ✓') : orig;
   btn.disabled = ok && !face;
   if (ok) buzz(12);
   toast(bits.join(' · ') || 'Nudged ✓', bits.length > 1 || r.nopush.length ? 4000 : 2600);
