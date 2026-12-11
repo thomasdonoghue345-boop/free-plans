@@ -316,13 +316,21 @@ async function renderHome() {
       ${ME ? `<button class="chip" data-act="me">${av({ user_id: ME.id, name: ME.name }, 0, 'sm')} ${esc(ME.name)}</button>` : `<button class="chip" data-act="login">Log in</button>`}</header>
     <section class="home-hero">${heroGrid()}<h1>When’s everyone free?</h1></section>
     ${ME ? '<div id="crewbar" class="crewbar"></div>' : ''}
+    <div class="home-tabs" id="homeTabs"><button data-ht="plans" class="${homeView() === 'plans' ? 'on' : ''}">📅 Plans</button><button data-ht="discover" class="${homeView() === 'discover' ? 'on' : ''}">🧭 Discover</button></div>
+    <div id="homePlans" ${homeView() === 'discover' ? 'hidden' : ''}>
     <button class="btn big" data-act="new">Start a plan ⚡</button>
     <div id="alerts"></div>
     <div id="dump"></div>
     <div id="myplans" class="plans"></div>
     <div id="crew"></div>
+    </div>
+    <div id="disc" ${homeView() === 'discover' ? '' : 'hidden'}></div>
     ${footer}</div>`;
+  if (homeView() === 'discover') renderDiscover();
   app.onclick = async (e) => {
+    const ht = e.target.closest('[data-ht]');
+    if (ht) return setHomeView(ht.dataset.ht);
+    if (e.target.closest('#disc')) return discClick(e);
     const a = e.target.closest('[data-act]')?.dataset.act;
     if (a === 'new') { if (ME && crewsLoaded && !CREW) openNewCrew(); else renderCreate(); }
     if (a === 'crew') openCrewSheet();
@@ -379,6 +387,132 @@ async function renderHome() {
     t = setTimeout(async () => { try { await loadCrews(); } catch {} if (tok !== homeTok) return; fillCrewBar(); fillPlans(false); fillCrew(); }, 400);
   }) || null;
 }
+// ---------- Discover: missions, epic drives and real places near you ----------
+const homeView = () => (ls.get('homeView') === 'discover' ? 'discover' : 'plans');
+function setHomeView(v) {
+  ls.set('homeView', v);
+  $$('#homeTabs button').forEach((b) => b.classList.toggle('on', b.dataset.ht === v));
+  $('#homePlans').hidden = v === 'discover';
+  $('#disc').hidden = v !== 'discover';
+  buzz(6);
+  if (v === 'discover') renderDiscover();
+}
+let DISC = null, discTok = 0;
+const disc = { cat: null, mtag: '', band: '', surprise: null, list: null };
+async function renderDiscover() {
+  const box = $('#disc');
+  if (!box) return;
+  if (!DISC) {
+    box.innerHTML = '<div class="dc-empty"><div class="logo pulse">FREE<span>?</span></div></div>';
+    try { DISC = await import('./discover.js'); } catch (e) { console.error(e); box.innerHTML = '<div class="dc-empty"><div>📡</div><p>Couldn’t load — check your signal</p></div>'; return; }
+    if (!$('#disc')) return;
+  }
+  disc.cat = disc.cat || (DISC.CATS.some((c) => c[0] === ls.get('discCat')) ? ls.get('discCat') : 'missions');
+  const pl = ls.get('discPlace');
+  box.innerHTML = `<div class="dc-loc"><span class="dc-pin">📍</span><span class="dc-where"><small>Things to do near</small><b>${pl ? esc(pl.name) : 'Set your area'}</b></span><button class="chip sm ${pl ? '' : 'acc'}" data-dact="where">${pl ? 'Change' : 'Set it'}</button></div>
+    <div class="dc-cats">${DISC.CATS.map(([k, l]) => `<button class="dc-cat ${k === disc.cat ? 'on' : ''}" data-dcat="${k}">${l}</button>`).join('')}</div>
+    <div id="dcBody"></div>`;
+  fillDisc();
+}
+function fillDisc() {
+  const body = $('#dcBody');
+  if (!body || !DISC) return;
+  const pl = ls.get('discPlace'), c = disc.cat;
+  if (c === 'missions') { body.innerHTML = missionsHTML(); return; }
+  if (c === 'drives') { body.innerHTML = drivesHTML(pl); return; }
+  if (!pl) {
+    body.innerHTML = `<div class="dc-empty"><div>📍</div><p><b>Where are you based?</b><br>Set your area to find real spots near you.</p><button class="btn" data-dact="where">Set your area</button></div>`;
+    return;
+  }
+  loadNear(c, pl);
+}
+function missionsHTML() {
+  const M = DISC.MISSIONS.map((m, i) => ({ i, e: m[0], t: m[1], b: m[2], c: m[3], len: m[4], tags: m[5].split(' ') }));
+  const list = disc.mtag ? M.filter((m) => m.tags.includes(disc.mtag)) : M;
+  const hero = disc.surprise != null ? M[disc.surprise] : null;
+  const card = (m, big) => `<div class="ms ${big ? 'hero' : ''}"><span class="ms-e">${esc(m.e)}</span><div class="ms-m"><b>${esc(m.t)}</b><p>${esc(m.b)}</p><small>${m.c ? '£'.repeat(m.c) : 'Free'} · ${esc(m.len)}</small></div><button class="chip sm acc" data-pm="${m.i}">Plan it</button></div>`;
+  return `<button class="btn big dc-roll" data-dact="roll">🎲 ${hero ? 'Another one' : 'Surprise us'}</button>
+    ${hero ? card(hero, true) : ''}
+    <div class="dc-tags">${DISC.MISSION_TAGS.map(([k, l]) => `<button class="chip sm ${k === disc.mtag ? 'on' : ''}" data-mtag="${k}">${l}</button>`).join('')}</div>
+    <div class="ms-list">${list.map((m) => card(m)).join('')}</div>`;
+}
+function drivesHTML(pl) {
+  const D = DISC.DRIVES.map((d, i) => ({ i, name: d[0], area: d[1], why: d[2], lat: d[3], lon: d[4], d: pl ? DISC.km(pl, { lat: d[3], lon: d[4] }) : null }));
+  if (pl) D.sort((a, b) => a.d - b.d);
+  return `${pl ? '' : '<p class="muted small dc-hint">Set your area to see how far away each one is.</p>'}
+    <div class="pc-list">${D.map((x) => `<div class="pc"><span class="pc-e">🛣️</span><div class="pc-m"><b>${esc(x.name)}</b><small>${esc(x.area)}${x.d != null ? ` · ${esc(DISC.travel(x.d))}` : ''}</small><p>${esc(x.why)}</p></div>
+      <div class="pc-a"><a class="chip sm" href="${DISC.coordsUrl(x.lat, x.lon)}" target="_blank" rel="noopener">Map</a><button class="chip sm acc" data-pd="${x.i}">Plan it</button></div></div>`).join('')}</div>`;
+}
+async function loadNear(cat, pl) {
+  const body = $('#dcBody'), my = ++discTok;
+  disc.list = null;
+  body.innerHTML = `<div class="pc-list">${'<div class="pc sk"><span class="pc-e"></span><div class="pc-m"><b></b><small></small></div></div>'.repeat(5)}</div>`;
+  try {
+    const list = await DISC.nearby(cat, pl);
+    if (my !== discTok || disc.cat !== cat || !$('#dcBody')) return;
+    disc.list = list;
+    drawNear();
+  } catch (e) {
+    console.error(e);
+    if (my !== discTok || !$('#dcBody')) return;
+    $('#dcBody').innerHTML = '<div class="dc-empty"><div>📡</div><p>Couldn’t load places right now</p><button class="chip" data-dact="retry">Try again</button></div>';
+  }
+}
+function drawNear() {
+  const body = $('#dcBody'), pl = ls.get('discPlace');
+  if (!body || !disc.list) return;
+  const spots = disc.cat === 'spots';
+  let list = disc.list;
+  if (spots && disc.band) list = list.filter((x) => { const m = DISC.driveMin(x.d); return disc.band === 'near' ? m < 30 : disc.band === 'mid' ? m >= 30 && m < 60 : m >= 60; });
+  if (spots) list = list.slice(0, 40);
+  const bands = spots ? `<div class="dc-tags">${[['', 'Any distance'], ['near', 'Under 30 min'], ['mid', '30–60 min'], ['far', '🚗 Road trip 1h+']].map(([k, l]) => `<button class="chip sm ${k === disc.band ? 'on' : ''}" data-band="${k}">${l}</button>`).join('')}</div>` : '';
+  body.innerHTML = bands + (list.length
+    ? `<div class="pc-list">${list.map((x) => `<div class="pc"><span class="pc-e">${esc(x.emoji)}</span><div class="pc-m"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.town ? ` · ${esc(x.town)}` : ''} · ${esc(DISC.travel(x.d))}</small></div>
+      <div class="pc-a"><a class="chip sm" href="${DISC.mapUrl(x, pl?.name === 'Near you' ? '' : pl?.name)}" target="_blank" rel="noopener">Map</a><button class="chip sm acc" data-pp="${disc.list.indexOf(x)}">Plan it</button></div></div>`).join('')}</div>`
+    : `<div class="dc-empty"><div>🤷</div><p>Nothing found${disc.band ? ' that far' : ''} near ${esc(pl?.name || 'you')}${disc.band ? '' : ' — try a bigger town nearby'}</p></div>`)
+    + '<p class="dc-attr">Places from © OpenStreetMap contributors. No ratings here — tap Map to check reviews.</p>';
+}
+function openDiscWhere() {
+  openSheet(`<h2 class="sheet-h">Where are you based?</h2><p class="muted small">So we can find spots near you. Only saved on this phone.</p>
+    <button class="btn big" data-geo>📍 Use my location</button><p class="muted small dc-or">or search a town</p><div class="place-box" id="dwBox"></div>`, (s, close) => {
+    const pick = (pl) => { ls.set('discPlace', pl); disc.list = null; close(); renderDiscover(); };
+    placePicker($('#dwBox', s), (pl) => pick({ name: pl.name, area: placeArea(pl), lat: pl.lat, lon: pl.lon }));
+    $('[data-geo]', s).onclick = (ev) => {
+      const b = ev.currentTarget;
+      const no = () => { b.disabled = false; b.textContent = '📍 Use my location'; toast('Couldn’t get your location — search a town instead'); };
+      if (!navigator.geolocation) return no();
+      b.disabled = true; b.textContent = 'Finding you…';
+      navigator.geolocation.getCurrentPosition((p) => pick({ name: 'Near you', lat: Math.round(p.coords.latitude * 1e3) / 1e3, lon: Math.round(p.coords.longitude * 1e3) / 1e3 }), no, { timeout: 12000, maximumAge: 6e5 });
+    };
+  });
+}
+function planFromDisc(pre) {
+  if (ME && crewsLoaded && !CREW) return openNewCrew();
+  renderCreate(pre);
+}
+function discClick(e) {
+  const t = e.target.closest('button');
+  if (!t || !DISC) return;
+  const d = t.dataset;
+  if (d.dcat) {
+    disc.cat = d.dcat; ls.set('discCat', d.dcat); disc.band = ''; disc.list = null;
+    $$('#disc .dc-cat').forEach((b) => b.classList.toggle('on', b === t));
+    t.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    fillDisc();
+  } else if (d.dact === 'where') openDiscWhere();
+  else if (d.dact === 'roll') {
+    let n;
+    do n = Math.floor(Math.random() * DISC.MISSIONS.length); while (n === disc.surprise && DISC.MISSIONS.length > 1);
+    disc.surprise = n; fillDisc(); buzz(10);
+    const h = $('#disc .ms.hero'); if (h) { pop(h); h.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  } else if (d.dact === 'retry') fillDisc();
+  else if (d.mtag !== undefined) { disc.mtag = d.mtag; fillDisc(); }
+  else if (d.band !== undefined) { disc.band = d.band; drawNear(); }
+  else if (d.pm) { const m = DISC.MISSIONS[+d.pm]; if (m) planFromDisc({ name: m[1], emoji: m[0] }); }
+  else if (d.pd) { const x = DISC.DRIVES[+d.pd]; if (x) planFromDisc({ name: x[0], emoji: '🚗', place: { name: x[0].slice(0, 60), area: x[1], cc: 'GB', lat: x[3], lon: x[4] } }); }
+  else if (d.pp) { const x = disc.list?.[+d.pp]; if (x) planFromDisc({ name: x.name, emoji: x.emoji, place: { name: x.name, area: x.town || x.kind, cc: 'GB', lat: x.lat, lon: x.lon } }); }
+}
+
 // ---------- crews ----------
 async function loadCrews() {
   CREWS = await B.myCrews();
@@ -674,17 +808,17 @@ async function fillPlans(animate) {
 }
 
 // ---------- create ----------
-function renderCreate() {
+function renderCreate(pre = {}) {
   stopHomeWatch();
   const today = londonToday();
-  const st = { emoji: '🍻', accent: 'volt', style: 'parts', start: today, end: addDays(today, 13), crew: CREW?.id || null };
+  const st = { emoji: pre.emoji || '🍻', accent: 'volt', style: 'parts', start: today, end: addDays(today, 13), crew: CREW?.id || null, place: pre.place || null };
   setAccent(st.accent);
   app.innerHTML = `<div class="screen create">
     <header class="bar"><button class="icon" data-act="back" aria-label="Back">‹</button><b>New plan</b><span></span></header>
     <form id="cf" class="form" novalidate>
       <label class="lbl" for="planName">What’s the plan?</label>
       <div class="name-row"><button type="button" class="emo-big" id="emoBtn" aria-label="Pick emoji">${st.emoji}</button>
-        <input class="in huge" id="planName" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required></div>
+        <input class="in huge" id="planName" name="name" maxlength="40" placeholder="Friday Sesh" autocomplete="off" enterkeyhint="done" required value="${esc(String(pre.name || '').slice(0, 40))}"></div>
       <div class="emo-row" id="emoRow">${PLAN_EMOJIS.map((e) => `<button type="button" class="emo ${e === st.emoji ? 'on' : ''}" data-emo="${e}">${e}</button>`).join('')}</div>
       <label class="emo-any" id="emoAny">Or any emoji<input class="in" id="emoIn" maxlength="16" placeholder="Tap, then 😀 on your keyboard" autocomplete="off" enterkeyhint="done"></label>
       <div class="lbl">When</div>

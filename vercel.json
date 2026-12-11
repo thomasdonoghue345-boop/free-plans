@@ -20,7 +20,7 @@
   ],
   "headers": [
     {
-      "source": "/(app.js|app.css|db.js|shared.js|config.js)",
+      "source": "/(app.js|app.css|db.js|shared.js|config.js|discover.js)",
       "headers": [
         {
           "key": "Cache-Control",
