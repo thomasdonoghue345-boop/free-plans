@@ -166,6 +166,34 @@ function openSheet(html, onMount) {
   };
   w.querySelector('.sheet-bg').onclick = close;
   w.addEventListener('click', (e) => { if (e.target.closest('[data-act=close]')) close(); });
+  // Drag down from the top to close (like any app's pop-up).
+  const sh = w.querySelector('.sheet'), bg = w.querySelector('.sheet-bg');
+  let y0 = null, dy = 0, t0 = 0, drag = false;
+  const reset = () => { sh.style.transition = ''; sh.style.transform = ''; bg.style.opacity = ''; };
+  sh.addEventListener('touchstart', (e) => {
+    y0 = null; drag = false;
+    if (e.touches.length !== 1 || sh.scrollTop > 0 || e.target.closest('.crop, input, textarea, select, [contenteditable]')) return;
+    y0 = e.touches[0].clientY; dy = 0; t0 = Date.now();
+  }, { passive: true });
+  sh.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (!drag && (dy < 0 || sh.scrollTop > 0)) { y0 = null; return; }
+    if (!drag && dy < 10) return;
+    drag = true; e.preventDefault();
+    const d = Math.max(0, dy - 10);
+    sh.style.transition = 'none'; sh.style.transform = `translateY(${d}px)`; bg.style.opacity = String(Math.max(0.2, 1 - d / 500));
+  }, { passive: false });
+  const end = () => {
+    if (y0 == null) return;
+    y0 = null;
+    if (!drag) return;
+    drag = false;
+    const fast = dy > 50 && dy / Math.max(1, Date.now() - t0) > 0.4;
+    if (dy > 100 || fast) { sh.style.transition = ''; sh.style.transform = 'translateY(100%)'; bg.style.opacity = ''; close(); } else reset();
+  };
+  sh.addEventListener('touchend', end);
+  sh.addEventListener('touchcancel', () => { y0 = null; drag = false; reset(); });
   onMount?.(w.querySelector('.sheet'), close);
   return close;
 }
