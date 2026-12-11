@@ -25,7 +25,8 @@ function summarize(p, members, people, meId) {
   const answered = (id) => byId.get(id)?.done || byId.get(id)?.declined;
   const waitNames = people.filter((pr) => pr.id !== meId && !answered(pr.id)).map((pr) => first(pr.name));
   const outNames = people.filter((pr) => byId.get(pr.id)?.declined).map((pr) => first(pr.name));
-  return { ...p, yes, no, waiting: Math.max(0, people.length - yes - no), waitNames, outNames, my: mine?.declined ? 'out' : mine?.done ? 'in' : 'waiting' };
+  const st = Object.fromEntries(members.map((m) => [m.user_id, m.declined ? 'out' : m.done ? 'in' : ''])); // each person's answer
+  return { ...p, yes, no, waiting: Math.max(0, people.length - yes - no), waitNames, outNames, st, my: mine?.declined ? 'out' : mine?.done ? 'in' : 'waiting' };
 }
 
 export const isDemo = () => new URLSearchParams(location.search).has('demo');

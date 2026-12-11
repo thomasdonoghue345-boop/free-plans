@@ -618,3 +618,24 @@ button.sq-p:active { transform: scale(.94); }
 .kick-new { display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 12px 14px; border-radius: 16px; background: var(--card2); border: 1px solid var(--line); font-size: 14px; line-height: 1.35; cursor: pointer; }
 .kick-new input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--ac); }
 .btn.del-acc { color: #ff8a8a; border-color: rgba(255,90,90,.4); }
+/* someone's profile */
+.av.xl { --s: min(128px, 34vw); font-size: 46px; box-shadow: 0 0 0 3px #000, 0 0 0 5px hsl(var(--hu) 75% 62% / .55); }
+.pp { display: grid; gap: 10px; }
+.pp-top { display: grid; justify-items: center; text-align: center; gap: 2px; padding: 6px 0 2px; }
+.pp-top .sheet-h { margin: 12px 0 0; overflow-wrap: anywhere; }
+.pp-top .sheet-h small { font-size: 15px; color: var(--mut); font-family: inherit; font-weight: 600; }
+.pp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 2px; }
+.pp-st { display: grid; justify-items: center; gap: 2px; padding: 10px 4px; border-radius: 16px; background: var(--card2); border: 1px solid var(--line); font-size: 13px; color: var(--mut); }
+.pp-st b { font-family: var(--head); font-size: 24px; color: var(--ink); line-height: 1.1; }
+.pp-sec { margin-top: 8px; }
+.pp-plan { display: flex; align-items: center; gap: 8px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); padding-right: 10px; }
+.pp-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 4px 12px 12px; text-align: left; color: var(--ink); }
+.pp-open .pr-emo { width: 42px; height: 42px; border-radius: 13px; font-size: 22px; }
+.pp-m { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.pp-m b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-m small { color: var(--mut); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-nudge { flex: none; }
+.pp-nudge:disabled { opacity: .6; }
+.pp-none, .pp-past { text-align: center; margin: 6px 0 0; }
+.mrow.tap { cursor: pointer; }
+.mrow.tap:active { opacity: .7; }

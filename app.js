@@ -380,7 +380,7 @@ async function renderHome() {
     if (a === 'alertsX') { ls.set('alertsX', 1); $('#alerts').innerHTML = ''; }
     if (a === 'dumpX') { ls.set('picsX_' + e.target.closest('[data-id]').dataset.id, 1); $('#dump').innerHTML = ''; }
     if (a === 'board') openBoard();
-    if (a === 'person') openManage(CREW_PEOPLE.find((p) => p.id === e.target.closest('[data-id]')?.dataset.id));
+    if (a === 'person') openPerson(CREW_PEOPLE.find((p) => p.id === e.target.closest('[data-id]')?.dataset.id));
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
     if (a === 'me') openSheet(`<div class="center-s"><label class="av-pick">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}<span class="av-cam">📷</span><input type="file" accept="image/*" id="avFile" hidden></label>
       <small class="muted">Tap to ${AV.has(ME.id) ? 'change' : 'add'} your photo</small>
@@ -593,15 +593,14 @@ async function fillCrew() {
   if (!box) return;
   if (!CREW) { box.innerHTML = ''; return; }
   try {
-    const [people, on, own] = await Promise.all([B.people(CREW.id), B.alertsOn(CREW.id).catch(() => null), isOwner()]);
+    const [people, on] = await Promise.all([B.people(CREW.id), B.alertsOn(CREW.id).catch(() => null)]);
     if (!$('#crew') || !people.length) return;
     CREW_PEOPLE = people;
-    const can = (u) => u.id !== ME.id && (own || (crewAdmin() && u.id !== CREW.created_by));
     const off = (id) => Array.isArray(on) && !on.includes(id);
     people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
     box.innerHTML = `<div class="sec-row"><h2 class="sec">In the crew · ${people.length}</h2><button class="chip sm" data-act="board">🏆 Flake board</button></div><div class="crew">${people.map((u, i) =>
-      `<${can(u) ? `button class="crew-p tap" data-act="person" data-id="${esc(u.id)}" aria-label="Manage ${esc(u.name)}"` : 'span class="crew-p"'}><span class="av-w">${av({ user_id: u.id, name: u.name }, i)}${off(u.id) ? '<em class="mute" title="Alerts off">🔕</em>' : ''}</span><small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></${can(u) ? 'button' : 'span'}>`).join('')}</div>
-      ${people.some(can) ? '<p class="muted small crew-k">Tap someone to remove them</p>' : ''}
+      `<button class="crew-p tap" data-act="person" data-id="${esc(u.id)}" aria-label="See ${esc(u.name)}"><span class="av-w">${av({ user_id: u.id, name: u.name }, i)}${off(u.id) ? '<em class="mute" title="Alerts off">🔕</em>' : ''}</span><small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></button>`).join('')}</div>
+      ${ls.get('personTip') ? '' : '<p class="muted small crew-k" id="personTip">Tap someone to see their plans 👀</p>'}
       ${Array.isArray(on) && people.some((u) => off(u.id)) ? '<p class="muted small crew-k">🔕 = alerts off, so nudges won’t reach them</p>' : ''}`;
   } catch (e) { console.error(e); }
 }
@@ -616,7 +615,7 @@ async function openCrewSheet() {
     <button class="btn big" data-invite>Invite mates 🔗</button>
     <button class="btn ghost" data-board>🏆 Flake board</button>
     <div class="sec">In the crew · ${people.length}</div>
-    <div class="cs-list">${people.map((p, i) => `<div class="mrow" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
+    <div class="cs-list">${people.map((p, i) => `<div class="mrow tap" data-pid="${esc(p.id)}" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
       <span class="m-main"><b>${esc(p.name)}${p.id === ME.id ? ' <small>(you)</small>' : ''}</b>${p.id === owner ? '<small>👑 Admin · made the crew</small>' : p.role === 'admin' ? '<small>⭐ Admin</small>' : ''}</span>
       ${p.id !== ME.id && (own || (admin && p.id !== owner)) ? `<button class="icon sm" data-man="${esc(p.id)}" aria-label="Manage ${esc(p.name)}">⋯</button>` : ''}</div>`).join('')}</div>
     ${admin ? '<button class="link" data-reset>Make a new invite link</button>' : ''}
@@ -636,6 +635,7 @@ async function openCrewSheet() {
     $('[data-invite]', s).onclick = then(() => openInvite());
     $('[data-board]', s).onclick = then(openBoard);
     $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man), openCrewSheet)); });
+    $$('[data-pid]', s).forEach((r) => { r.onclick = (ev) => { if (ev.target.closest('[data-man]')) return; then(() => openPerson(people.find((p) => p.id === r.dataset.pid), openCrewSheet))(); }; });
     $('[data-reset]', s)?.addEventListener('click', async () => {
       try { CREW.code = await B.resetCode(CREW.id); close(); toast('New invite link made — old one’s dead 🔗'); setTimeout(() => openInvite(), 230); } catch (er) { fail(er); }
     });
@@ -677,6 +677,51 @@ async function openManage(p, back) {
     });
     $('[data-kick]', s)?.addEventListener('click', then(() => confirmKick(p, back)));
     $('[data-delacc]', s)?.addEventListener('click', then(() => confirmDeleteAccount(p, back)));
+  });
+}
+// Someone's profile: big photo, and where they're at with each plan.
+async function openPerson(p, back) {
+  if (!p || !CREW) return;
+  if (!ls.get('personTip')) { ls.set('personTip', 1); const tip = $('#personTip'); if (tip) tip.hidden = true; }
+  let plans = HOME_PLANS?.crew === CREW.id ? HOME_PLANS.plans : null;
+  if (!plans) { try { plans = await B.allPlans(CREW.id); } catch (e) { console.error(e); return toast('Couldn’t load that — try again'); } }
+  const own = await isOwner(), me = p.id === ME.id, maker = CREW.created_by, n = me ? 'You' : firstName(p.name);
+  const canManage = !me && (own || (crewAdmin() && p.id !== maker));
+  const { up, past } = orderPlans(plans), st = (pl) => pl.st?.[p.id] || '';
+  const wait = up.filter((pl) => !st(pl)), yes = up.filter((pl) => st(pl) === 'in'), no = up.filter((pl) => st(pl) === 'out');
+  const since = p.joined_at ? String(p.joined_at).slice(0, 10) : '';
+  const was = past.filter((pl) => !since || pl.end_date >= since), wasIn = was.filter((pl) => st(pl) === 'in').length;
+  const month = since ? new Date(since + 'T12:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '';
+  const sent = (pl) => Date.now() - (nudged.get(pl.id + '|' + p.id) || 0) < 3 * 3600e3;
+  const row = (pl, nudge) => `<div class="pp-plan" style="--pc:${ACCENTS[pl.accent] || ACCENTS.volt}"><button class="pp-open" data-plan="${esc(pl.id)}"><span class="pr-emo">${esc(pl.emoji)}</span>
+      <span class="pp-m"><b>${esc(pl.name)}</b><small>${pl.locked ? `🔒 ${esc(pl.locked.when)}` : esc(fmtRange(pl.start_date, pl.end_date))}</small></span>${nudge ? '' : '<span class="pr-go">›</span>'}</button>
+      ${nudge ? `<button class="chip sm pp-nudge" data-nudge="${esc(pl.id)}" ${sent(pl) ? 'disabled' : ''}>${sent(pl) ? 'Sent ✓' : '👉 Nudge'}</button>` : ''}</div>`;
+  const sec = (title, list, nudge) => (list.length ? `<div class="sec pp-sec">${title} · ${list.length}</div>${list.map((pl) => row(pl, nudge)).join('')}` : '');
+  openSheet(`<div class="pp">
+    <div class="pp-top">${av({ user_id: p.id, name: p.name }, 0, 'xl')}<h2 class="sheet-h">${esc(p.name)}${me ? ' <small>(you)</small>' : ''}</h2>
+      <p class="muted small">${p.id === maker ? '👑 Made' : p.role === 'admin' ? '⭐ Admin of' : 'In'} ${esc(CREW.name)}${month ? ` · since ${esc(month)}` : ''}</p></div>
+    <div class="pp-stats"><span class="pp-st in"><b>${yes.length}</b>In ✅</span><span class="pp-st out"><b>${no.length}</b>Out ❌</span><span class="pp-st go"><b>${wait.length}</b>Waiting ⏳</span></div>
+    ${sec(me ? '⏳ You haven’t answered' : `⏳ ${esc(n)} hasn’t answered`, wait, !me)}
+    ${sec('✅ In', yes, false)}
+    ${sec('❌ Can’t make it', no, false)}
+    ${up.length ? '' : '<p class="muted pp-none">No plans on right now 💤</p>'}
+    ${was.length ? `<p class="muted small pp-past">Past plans: in for ${wasIn} of ${was.length}</p>` : ''}
+    ${me ? '<button class="btn ghost" data-editme>Edit your profile</button>' : ''}
+    ${canManage ? '<button class="btn ghost" data-manage>Manage ⋯</button>' : ''}
+    <button class="link" data-act="close">Close</button></div>`, (s, close) => {
+    $$('[data-plan]', s).forEach((b) => { b.onclick = () => { close(); go(`/p/${b.dataset.plan}`); }; });
+    $$('[data-nudge]', s).forEach((b) => {
+      b.onclick = async () => {
+        const pl = wait.find((x) => x.id === b.dataset.nudge); if (!pl || b.disabled) return;
+        b.disabled = true; b.textContent = '…';
+        let r = null; try { r = await B.nudge(pl.id, p.id); } catch (e) { console.error(e); }
+        if (!r) { b.disabled = false; b.textContent = '👉 Nudge'; return toast('Couldn’t nudge — try again'); }
+        if (r.pushed?.length || r.recent?.length) { nudged.set(pl.id + '|' + p.id, Date.now()); b.textContent = 'Sent ✓'; buzz(12); toast(r.pushed?.length ? `🔔 Nudged ${n} about ${pl.emoji} ${pl.name}` : `⏳ ${n} was nudged recently`); }
+        else { b.disabled = false; b.textContent = '👉 Nudge'; toast(`🔕 ${n} hasn’t got alerts on — message them`, 3500); }
+      };
+    });
+    $('[data-manage]', s)?.addEventListener('click', () => { close(); setTimeout(() => openManage(p, back), 230); });
+    $('[data-editme]', s)?.addEventListener('click', () => { close(); setTimeout(() => $('.home-top [data-act="me"]')?.click(), 230); });
   });
 }
 function confirmKick(p, back) {
@@ -889,6 +934,17 @@ function openAlertsHow(st) {
     <p class="muted">Only when a plan’s locked, the night before, and if you forget to answer.</p>
     <ol class="steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol><button class="btn big" data-act="close">Got it</button></div>`);
 }
+// Soonest first: a locked plan by its time, an open one by its first day (today at the earliest). Past: latest first.
+function orderPlans(plans) {
+  const today = londonToday(), t0 = Date.parse(today + 'T00:00:00Z'), day0 = (d) => Date.parse(d + 'T00:00:00Z');
+  const at = (p) => { const x = Number(p.locked?.at); return Number.isFinite(x) && x > 0 ? x : null; };
+  const soon = (p) => at(p) ?? Math.max(day0(p.start_date), t0), ago = (p) => at(p) ?? day0(p.end_date);
+  return {
+    up: plans.filter((p) => p.end_date >= today).sort((a, b) => soon(a) - soon(b) || a.end_date.localeCompare(b.end_date) || String(a.created_at).localeCompare(String(b.created_at))),
+    past: plans.filter((p) => p.end_date < today).sort((a, b) => ago(b) - ago(a)),
+  };
+}
+let HOME_PLANS = null;
 const fewNames = (a) => (a.length <= 4 ? a.join(', ') : `${a.slice(0, 3).join(', ')} +${a.length - 3}`);
 async function fillPlans(animate) {
   try {
@@ -898,12 +954,8 @@ async function fillPlans(animate) {
     const box = $('#myplans');
     if (!box) return;
     const today = londonToday();
-    // Soonest first: a locked plan by its time, an open one by its first day (today at the earliest). Past: latest first.
-    const t0 = Date.parse(today + 'T00:00:00Z'), day0 = (d) => Date.parse(d + 'T00:00:00Z');
-    const at = (p) => { const x = Number(p.locked?.at); return Number.isFinite(x) && x > 0 ? x : null; };
-    const soon = (p) => at(p) ?? Math.max(day0(p.start_date), t0), ago = (p) => at(p) ?? day0(p.end_date);
-    const up = plans.filter((p) => p.end_date >= today).sort((a, b) => soon(a) - soon(b) || a.end_date.localeCompare(b.end_date) || String(a.created_at).localeCompare(String(b.created_at)));
-    const past = plans.filter((p) => p.end_date < today).sort((a, b) => ago(b) - ago(a)).slice(0, 8);
+    HOME_PLANS = { crew: CREW.id, plans };
+    const ord = orderPlans(plans), up = ord.up, past = ord.past.slice(0, 8);
     const tag = { in: '<span class="pr-me st-in">In ✅</span>', out: '<span class="pr-me st-out">Out ❌</span>', waiting: '<span class="pr-me st-go">Your go 👀</span>' };
     const row = (p, i) => `
       <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
