@@ -978,7 +978,11 @@ async function geocode(q) {
     lat: Math.round(x.latitude * 1e4) / 1e4, lon: Math.round(x.longitude * 1e4) / 1e4,
   }));
   // UK first (it's a UK crew), otherwise the search's own order.
-  return rs.filter((x) => x.name && Number.isFinite(x.lat) && Number.isFinite(x.lon)).sort((a, b) => (b.cc === 'GB') - (a.cc === 'GB')).slice(0, 6);
+  // The same town often comes back a few times (town, parish, district): keep one of each.
+  const seen = new Set();
+  return rs.filter((x) => x.name && Number.isFinite(x.lat) && Number.isFinite(x.lon))
+    .filter((x) => { const k = `${x.name}|${x.area}|${x.cc}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => (b.cc === 'GB') - (a.cc === 'GB')).slice(0, 6);
 }
 function placePicker(box, onPick) {
   box.innerHTML = `<input class="in" type="search" placeholder="Town or spot, e.g. Keswick" maxlength="60" autocomplete="off" enterkeyhint="search" aria-label="Search places"><div class="pl-res"></div>`;
