@@ -182,6 +182,18 @@ async function supabaseBackend(cfg) {
       const rows = ok(await sb.from('crews').delete().eq('id', crewId).select('id'));
       if (!rows.length) throw new Error('not-allowed');
     },
+    // ---- app owner: every account, delete any ----
+    async amOwner() { if (!cur) return false; try { return !!(await rpc('am_owner')); } catch { return false; } },
+    async claimOwner(code) { need(); return !!(await rpc('claim_owner', { code })); },
+    async allAccounts() { need(); return (await rpc('all_accounts')) || []; },
+    async deleteAccount(id) {
+      need();
+      try { // their photo files first (the ones we can reach)
+        const paths = (await rpc('account_photos', { who: id })) || [];
+        if (paths.length) await sb.storage.from('photos').remove(paths.flatMap((p) => [p, p.replace(/\.jpg$/, '_t.jpg')]));
+      } catch {}
+      await rpc('delete_account', { who: id });
+    },
     // ---- nudge alerts ----
     async savePush(sub) { need(); await rpc('save_push', { ep: sub.endpoint, k256: sub.keys.p256dh, kauth: sub.keys.auth }); },
     async dropPush(ep) { await sb.rpc('drop_push', { ep }); },
@@ -348,6 +360,21 @@ function demoBackend() {
     const crew = db.crews.find((x) => x.id === c);
     if (crew && (!crew.created_by || crew.created_by === u)) crew.created_by = left.find((m) => m.role === 'admin').user_id;
   };
+  // Delete a user and everything that goes with them (like the database's cascades).
+  const wipe = (id) => {
+    for (const m of db.crew_members.filter((x) => x.user_id === id)) leave(m.crew_id, id);
+    const gone = new Set(db.plans.filter((p) => p.creator === id).map((p) => p.id));
+    db.plans = db.plans.filter((p) => !gone.has(p.id));
+    for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions', 'photos']) db[t] = db[t].filter((r) => !gone.has(r.plan_id) && r.user_id !== id);
+    db.nudges = (db.nudges || []).filter((n) => !gone.has(n.plan_id) && n.from_user !== id && n.to_user !== id);
+    const ideas = new Set(db.ideas.map((i) => i.id));
+    db.votes = db.votes.filter((v) => ideas.has(v.idea_id));
+    db.comments = db.comments.filter((c) => ideas.has(c.idea_id));
+    const coms = new Set(db.comments.map((c) => c.id));
+    db.reactions = db.reactions.filter((r) => coms.has(r.comment_id));
+    db.users = db.users.filter((u) => u.id !== id); delete db.profiles[id]; if (db.avatars) delete db.avatars[id];
+    if (db.alerts) delete db.alerts[id]; if (db.owners) db.owners = db.owners.filter((x) => x !== id);
+  };
 
   return {
     demo: true,
@@ -365,20 +392,16 @@ function demoBackend() {
       localStorage.setItem(KM, u.id); cur = { id: u.id, name: db.profiles[u.id] }; return cur;
     },
     async signOut() { localStorage.removeItem(KM); cur = null; },
-    async deleteMe() {
-      need(); const id = cur.id;
-      for (const m of db.crew_members.filter((x) => x.user_id === id)) leave(m.crew_id, id);
-      const gone = new Set(db.plans.filter((p) => p.creator === id).map((p) => p.id));
-      db.plans = db.plans.filter((p) => !gone.has(p.id));
-      for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions', 'photos']) db[t] = db[t].filter((r) => !gone.has(r.plan_id) && r.user_id !== id);
-      const ideas = new Set(db.ideas.map((i) => i.id));
-      db.votes = db.votes.filter((v) => ideas.has(v.idea_id));
-      db.comments = db.comments.filter((c) => ideas.has(c.idea_id));
-      const coms = new Set(db.comments.map((c) => c.id));
-      db.reactions = db.reactions.filter((r) => coms.has(r.comment_id));
-      db.users = db.users.filter((u) => u.id !== id); delete db.profiles[id]; if (db.avatars) delete db.avatars[id];
-      localStorage.removeItem(KM); cur = null; save();
+    async deleteMe() { need(); wipe(cur.id); localStorage.removeItem(KM); cur = null; save(); },
+    async amOwner() { return !!cur && (db.owners || []).includes(cur.id); },
+    async claimOwner(code) { need(); if (String(code).trim().toUpperCase() !== 'OWNER-DEMO-CODE') return false; db.owners = [...new Set([...(db.owners || []), cur.id])]; save(); return true; },
+    async allAccounts() {
+      need(); if (!(db.owners || []).includes(cur.id)) throw new Error('not-allowed');
+      return clone(db.users.map((u) => ({ id: u.id, name: db.profiles[u.id], joined: u.created_at || null, seen: null,
+        crews: db.crew_members.filter((m) => m.user_id === u.id).map((m) => db.crews.find((c) => c.id === m.crew_id)?.name).filter(Boolean).sort().join(', ') || null,
+        plans: db.plans.filter((p) => p.creator === u.id).length })).reverse());
     },
+    async deleteAccount(id) { need(); if (!(db.owners || []).includes(cur.id) || id === cur.id) throw new Error('not-allowed'); wipe(id); save(); },
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
     async allPlans(crewId) {
       need();

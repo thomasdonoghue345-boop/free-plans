@@ -380,6 +380,7 @@ async function renderHome() {
     if (a === 'alertsX') { ls.set('alertsX', 1); $('#alerts').innerHTML = ''; }
     if (a === 'dumpX') { ls.set('picsX_' + e.target.closest('[data-id]').dataset.id, 1); $('#dump').innerHTML = ''; }
     if (a === 'board') openBoard();
+    if (a === 'person') openManage(CREW_PEOPLE.find((p) => p.id === e.target.closest('[data-id]')?.dataset.id));
     if (a === 'login') openSheet('<div class="authbox"></div>', (s, close) => bindAuth($('.authbox', s), { mode: 'login' }, () => { close(); renderHome(); }));
     if (a === 'me') openSheet(`<div class="center-s"><label class="av-pick">${av({ user_id: ME.id, name: ME.name }, 0, 'lg')}<span class="av-cam">📷</span><input type="file" accept="image/*" id="avFile" hidden></label>
       <small class="muted">Tap to ${AV.has(ME.id) ? 'change' : 'add'} your photo</small>
@@ -388,6 +389,7 @@ async function renderHome() {
       <details class="rn"><summary>Change your name</summary>
       <form class="form" id="rn"><input class="in" name="n" maxlength="20" value="${esc(ME.name)}" aria-label="New name"><button class="btn">Save name</button></form></details>
       <div class="alert-row" id="alertRow"></div>
+      <div id="ownRow" hidden></div>
       ${AV.has(ME.id) ? '<button class="link" data-rmpic>Remove photo</button>' : ''}
       <button class="link" data-out>Log out</button>
       <button class="link del-plan" data-delacc>Delete account</button></div>`, (s, close) => {
@@ -397,6 +399,7 @@ async function renderHome() {
       $('[data-out]', s).onclick = async () => { await alertsOff(); await B.signOut(); ME = null; CREWS = []; CREW = null; crewsLoaded = false; close(); renderHome(); };
       $('[data-delacc]', s).onclick = () => { close(); setTimeout(openDeleteAccount, 220); };
       fillAlertRow($('#alertRow', s));
+      isOwner().then((o) => { const r = $('#ownRow', s); if (!o || !r) return; r.hidden = false; r.innerHTML = '<button class="btn ghost" data-accts>👑 Manage accounts</button>'; $('[data-accts]', r).onclick = () => { close(); setTimeout(openAccounts, 230); }; });
     });
     const card = e.target.closest('[data-plan]');
     if (card) go(`/p/${card.dataset.plan}`);
@@ -562,6 +565,14 @@ async function loadCrews() {
 }
 function pickCrew(id) { ls.set('crew', id); CREW = CREWS.find((c) => c.id === id) || CREW; }
 const crewAdmin = () => CREW?.role === 'admin';
+// App owner: can delete anyone's account. Asked once per login.
+let OWN = { id: null, p: null }, CREW_PEOPLE = [];
+const isOwner = () => {
+  if (!ME || !B?.amOwner) return Promise.resolve(false);
+  if (OWN.id !== ME.id) OWN = { id: ME.id, p: B.amOwner().catch(() => false) };
+  return OWN.p;
+};
+const firstName = (n) => String(n || 'them').trim().split(/\s+/)[0];
 function fillCrewBar() {
   const bar = $('#crewbar'), start = $('.home [data-act="new"]');
   if (!bar) return;
@@ -582,12 +593,15 @@ async function fillCrew() {
   if (!box) return;
   if (!CREW) { box.innerHTML = ''; return; }
   try {
-    const [people, on] = await Promise.all([B.people(CREW.id), B.alertsOn(CREW.id).catch(() => null)]);
+    const [people, on, own] = await Promise.all([B.people(CREW.id), B.alertsOn(CREW.id).catch(() => null), isOwner()]);
     if (!$('#crew') || !people.length) return;
+    CREW_PEOPLE = people;
+    const can = (u) => u.id !== ME.id && (own || (crewAdmin() && u.id !== CREW.created_by));
     const off = (id) => Array.isArray(on) && !on.includes(id);
     people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
     box.innerHTML = `<div class="sec-row"><h2 class="sec">In the crew · ${people.length}</h2><button class="chip sm" data-act="board">🏆 Flake board</button></div><div class="crew">${people.map((u, i) =>
-      `<span class="crew-p"><span class="av-w">${av({ user_id: u.id, name: u.name }, i)}${off(u.id) ? '<em class="mute" title="Alerts off">🔕</em>' : ''}</span><small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>
+      `<${can(u) ? `button class="crew-p tap" data-act="person" data-id="${esc(u.id)}" aria-label="Manage ${esc(u.name)}"` : 'span class="crew-p"'}><span class="av-w">${av({ user_id: u.id, name: u.name }, i)}${off(u.id) ? '<em class="mute" title="Alerts off">🔕</em>' : ''}</span><small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></${can(u) ? 'button' : 'span'}>`).join('')}</div>
+      ${people.some(can) ? '<p class="muted small crew-k">Tap someone to remove them</p>' : ''}
       ${Array.isArray(on) && people.some((u) => off(u.id)) ? '<p class="muted small crew-k">🔕 = alerts off, so nudges won’t reach them</p>' : ''}`;
   } catch (e) { console.error(e); }
 }
@@ -595,7 +609,7 @@ async function openCrewSheet() {
   if (!CREW) return openNewCrew();
   let people = [];
   try { people = await B.people(CREW.id); } catch (e) { return fail(e); }
-  const admin = crewAdmin(), owner = CREW.created_by, others = CREWS.filter((c) => c.id !== CREW.id);
+  const admin = crewAdmin(), owner = CREW.created_by, others = CREWS.filter((c) => c.id !== CREW.id), own = await isOwner();
   openSheet(`<div class="crew-s">
     <div class="cs-top"><span class="cs-emo">👥</span><h2 class="sheet-h">${esc(CREW.name)}</h2><button class="icon sm" data-rename aria-label="Rename crew">✏️</button></div>
     <form class="form cs-rename" id="crewRename" hidden><input class="in" name="n" maxlength="40" value="${esc(CREW.name)}" aria-label="Crew name" autocomplete="off"><button class="btn">Save</button></form>
@@ -604,7 +618,7 @@ async function openCrewSheet() {
     <div class="sec">In the crew · ${people.length}</div>
     <div class="cs-list">${people.map((p, i) => `<div class="mrow" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
       <span class="m-main"><b>${esc(p.name)}${p.id === ME.id ? ' <small>(you)</small>' : ''}</b>${p.id === owner ? '<small>👑 Admin · made the crew</small>' : p.role === 'admin' ? '<small>⭐ Admin</small>' : ''}</span>
-      ${admin && p.id !== ME.id && p.id !== owner ? `<button class="icon sm" data-man="${esc(p.id)}" aria-label="Manage ${esc(p.name)}">⋯</button>` : ''}</div>`).join('')}</div>
+      ${p.id !== ME.id && (own || (admin && p.id !== owner)) ? `<button class="icon sm" data-man="${esc(p.id)}" aria-label="Manage ${esc(p.name)}">⋯</button>` : ''}</div>`).join('')}</div>
     ${admin ? '<button class="link" data-reset>Make a new invite link</button>' : ''}
     ${others.length ? `<div class="sec">Your other crews</div>${others.map((c) => `<button class="cs-switch" data-switch="${esc(c.id)}">👥 <b>${esc(c.name)}</b><span>Switch ›</span></button>`).join('')}` : ''}
     <div class="cs-more"><button class="chip" data-newcrew>＋ New crew</button><button class="chip" data-joincode>Join with a code</button></div>
@@ -621,7 +635,7 @@ async function openCrewSheet() {
     };
     $('[data-invite]', s).onclick = then(() => openInvite());
     $('[data-board]', s).onclick = then(openBoard);
-    $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man))); });
+    $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man), openCrewSheet)); });
     $('[data-reset]', s)?.addEventListener('click', async () => {
       try { CREW.code = await B.resetCode(CREW.id); close(); toast('New invite link made — old one’s dead 🔗'); setTimeout(() => openInvite(), 230); } catch (er) { fail(er); }
     });
@@ -645,22 +659,70 @@ function confirmSheet(emo, title, text, yes, action) {
     };
   });
 }
-function openManage(p) {
-  if (!p) return;
-  const isAdm = p.role === 'admin';
+async function openManage(p, back) {
+  if (!p || !CREW) return;
+  const own = await isOwner(), maker = CREW.created_by, isAdm = p.role === 'admin';
+  const canCrew = crewAdmin() && p.id !== ME.id && p.id !== maker, canDel = own && p.id !== ME.id;
+  if (!canCrew && !canDel) return;
   openSheet(`<div class="center-s">${av({ user_id: p.id, name: p.name }, 0, 'lg')}<h2 class="sheet-h">${esc(p.name)}</h2>
-    <p class="muted">${isAdm ? '⭐ Admin' : 'Member'} of ${esc(CREW.name)}</p>
-    <button class="btn big ghost" data-role>${isAdm ? 'Remove admin' : 'Make admin ⭐'}</button>
-    <button class="btn big danger-solid" data-kick>Remove from crew</button>
+    <p class="muted">${p.id === maker ? '👑 Made' : isAdm ? '⭐ Admin of' : 'In'} ${esc(CREW.name)}</p>
+    ${canCrew ? `<button class="btn big danger-solid" data-kick>Remove from crew</button>
+    <button class="btn big ghost" data-role>${isAdm ? 'Remove admin' : 'Make admin ⭐'}</button>` : ''}
+    ${canDel ? '<button class="btn ghost del-acc" data-delacc>🗑️ Delete their account</button>' : ''}
     <button class="link" data-act="close">Cancel</button></div>`, (s, close) => {
-    $('[data-role]', s).onclick = async () => {
-      try { await B.setRole(CREW.id, p.id, isAdm ? 'member' : 'admin'); close(); toast(isAdm ? `${p.name} isn’t admin now` : `${p.name} is an admin ⭐`); setTimeout(openCrewSheet, 230); }
+    const then = (fn) => () => { close(); setTimeout(fn, 230); };
+    $('[data-role]', s)?.addEventListener('click', async () => {
+      try { await B.setRole(CREW.id, p.id, isAdm ? 'member' : 'admin'); close(); toast(isAdm ? `${p.name} isn’t admin now` : `${p.name} is an admin ⭐`); fillCrew(); if (back) setTimeout(back, 230); }
       catch (er) { close(); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); }
+    });
+    $('[data-kick]', s)?.addEventListener('click', then(() => confirmKick(p, back)));
+    $('[data-delacc]', s)?.addEventListener('click', then(() => confirmDeleteAccount(p, back)));
+  });
+}
+function confirmKick(p, back) {
+  const n = firstName(p.name);
+  openSheet(`<div class="center-s"><div class="join-emo">👋</div><h2 class="sheet-h">Remove ${esc(n)} from ${esc(CREW.name)}?</h2>
+    <p class="muted">They won’t see the crew or its plans any more.</p>
+    <label class="kick-new"><input type="checkbox" id="kNew"><span>Also make a new invite link, so they can’t rejoin with the old one</span></label>
+    <button class="btn big danger-solid" data-yes>Remove ${esc(n)}</button><button class="btn ghost" data-act="close">Cancel</button></div>`, (s, close) => {
+    $('[data-yes]', s).onclick = async (ev) => {
+      const b = ev.currentTarget; b.disabled = true;
+      try {
+        await B.removeFromCrew(CREW.id, p.id);
+        let msg = `${n} removed 👋`;
+        if ($('#kNew', s).checked) { try { CREW.code = await B.resetCode(CREW.id); msg += ' · new invite link made 🔗'; } catch (er) { console.error(er); } }
+        close(); toast(msg, 3000); renderHome(); if (back) setTimeout(back, 230);
+      } catch (er) { close(); console.error(er); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); }
     };
-    $('[data-kick]', s).onclick = async () => {
-      try { await B.removeFromCrew(CREW.id, p.id); close(); toast(`${p.name} removed`); fillCrew(); setTimeout(openCrewSheet, 230); }
-      catch (er) { close(); toast(er?.message === 'not-allowed' ? 'Only admins can do that' : 'Didn’t work — try again'); }
+  });
+}
+function confirmDeleteAccount(p, back) {
+  const n = firstName(p.name);
+  openSheet(`<div class="center-s"><div class="join-emo">🗑️</div><h2 class="sheet-h">Delete ${esc(n)}’s account?</h2>
+    <p class="muted"><b>${esc(p.name)}</b> goes for good, from every crew: their times, ideas, comments, photos and any plans they started. Can’t undo.</p>
+    <button class="btn big danger-solid" data-yes>Delete account</button><button class="btn ghost" data-act="close">Cancel</button></div>`, (s, close) => {
+    $('[data-yes]', s).onclick = async (ev) => {
+      const b = ev.currentTarget; b.disabled = true;
+      try { await B.deleteAccount(p.id); AV.delete(p.id); close(); toast(`${n}’s account deleted 🗑️`, 3000); await loadCrews().catch(() => {}); renderHome(); if (back) setTimeout(back, 230); }
+      catch (er) {
+        close(); console.error(er);
+        toast(er?.message === 'not-allowed' ? 'Only the app owner can do that' : er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t work — try again');
+      }
     };
+  });
+}
+// Owner only: everyone who's signed up.
+async function openAccounts() {
+  let list;
+  try { list = await B.allAccounts(); } catch (er) { console.error(er); return toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t load accounts'); }
+  const day = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  openSheet(`<div class="crew-s"><div class="cs-top"><span class="cs-emo">👑</span><h2 class="sheet-h">Accounts · ${list.length}</h2></div>
+    <p class="muted small">Everyone who’s signed up. Deleting someone removes them from every crew.</p>
+    <div class="cs-list">${list.map((u, i) => `<div class="mrow" style="--i:${Math.min(i, 12)}">${av({ user_id: u.id, name: u.name }, i)}
+      <span class="m-main"><b>${esc(u.name || '?')}${u.id === ME.id ? ' <small>(you)</small>' : ''}</b><small>${u.crews ? `👥 ${esc(u.crews)}` : 'No crew'}${u.joined ? ` · joined ${esc(day(u.joined))}` : ''}</small></span>
+      ${u.id === ME.id ? '' : `<button class="icon sm" data-del="${esc(u.id)}" aria-label="Delete ${esc(u.name)}">🗑️</button>`}</div>`).join('')}</div>
+    <button class="btn ghost" data-act="close">Done</button></div>`, (s, close) => {
+    $$('[data-del]', s).forEach((b) => { b.onclick = () => { const u = list.find((x) => x.id === b.dataset.del); close(); setTimeout(() => confirmDeleteAccount(u, openAccounts), 230); }; });
   });
 }
 function openNewCrew() {
@@ -687,6 +749,13 @@ function openJoinCode() {
       const f = ev.target, v = f.c.value.trim();
       if (!v) return f.c.focus();
       const b = $('button', f); b.disabled = true;
+      if (/^owner-/i.test(v)) {
+        try {
+          if (await B.claimOwner(v)) { OWN = { id: null, p: null }; close(); toast('👑 You’re the app owner — you can delete accounts now', 3500); renderHome(); }
+          else { b.disabled = false; $('.err', f).textContent = 'That code didn’t work'; }
+        } catch (er) { b.disabled = false; $('.err', f).textContent = er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t work — try again'; console.error(er); }
+        return;
+      }
       try { const id = await B.joinCrew(v); await loadCrews(); pickCrew(id); close(); renderHome(); toast(`You’re in ${CREW?.name || 'the crew'} 👊`); }
       catch (er) { b.disabled = false; $('.err', f).textContent = /bad-code/.test(er?.message) ? 'That code doesn’t work — check it' : 'Didn’t work — try again'; }
     };
@@ -829,7 +898,12 @@ async function fillPlans(animate) {
     const box = $('#myplans');
     if (!box) return;
     const today = londonToday();
-    const up = plans.filter((p) => p.end_date >= today), past = plans.filter((p) => p.end_date < today).slice(0, 8);
+    // Soonest first: a locked plan by its time, an open one by its first day (today at the earliest). Past: latest first.
+    const t0 = Date.parse(today + 'T00:00:00Z'), day0 = (d) => Date.parse(d + 'T00:00:00Z');
+    const at = (p) => { const x = Number(p.locked?.at); return Number.isFinite(x) && x > 0 ? x : null; };
+    const soon = (p) => at(p) ?? Math.max(day0(p.start_date), t0), ago = (p) => at(p) ?? day0(p.end_date);
+    const up = plans.filter((p) => p.end_date >= today).sort((a, b) => soon(a) - soon(b) || a.end_date.localeCompare(b.end_date) || String(a.created_at).localeCompare(String(b.created_at)));
+    const past = plans.filter((p) => p.end_date < today).sort((a, b) => ago(b) - ago(a)).slice(0, 8);
     const tag = { in: '<span class="pr-me st-in">In ✅</span>', out: '<span class="pr-me st-out">Out ❌</span>', waiting: '<span class="pr-me st-go">Your go 👀</span>' };
     const row = (p, i) => `
       <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">

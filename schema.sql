@@ -676,3 +676,67 @@ begin
 end $$;
 revoke all on function public.due_nudges(text, boolean) from public;
 grant execute on function public.due_nudges(text, boolean) to anon, authenticated;
+
+-- ================= App owner: sees every account and can delete any of them =================
+-- To make someone the owner, put a one-time code's fingerprint in app_keys:
+--   insert into public.app_keys values ('owner', '<sha256 hex of the code in capitals>');
+-- then they type the code in the app (Join with a code). The code works once.
+create table if not exists public.app_owner (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  since timestamptz not null default now()
+);
+alter table public.app_owner enable row level security;
+revoke all on public.app_owner from public, anon, authenticated;
+
+create or replace function public.am_owner() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.app_owner o where o.user_id = auth.uid());
+$$;
+
+create or replace function public.claim_owner(code text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null or code is null then return false; end if;
+  if exists (select 1 from public.app_owner o where o.user_id = auth.uid()) then return true; end if;
+  delete from public.app_keys k where k.name = 'owner'
+    and k.hash = encode(sha256(convert_to(upper(trim(code)), 'UTF8')), 'hex');
+  if not found then return false; end if;
+  insert into public.app_owner (user_id) values (auth.uid()) on conflict do nothing;
+  return true;
+end $$;
+
+create or replace function public.all_accounts()
+returns table (id uuid, name text, joined timestamptz, seen timestamptz, crews text, plans int)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.app_owner o where o.user_id = auth.uid()) then raise exception 'not-allowed'; end if;
+  return query
+  select p.id, p.name, u.created_at, u.last_sign_in_at,
+    (select string_agg(c.name, ', ' order by c.name) from public.crew_members cm join public.crews c on c.id = cm.crew_id where cm.user_id = p.id),
+    (select count(*)::int from public.plans pl where pl.creator = p.id)
+  from public.profiles p join auth.users u on u.id = p.id
+  order by u.created_at desc;
+end $$;
+
+-- Their photo files, so the app can clear them out of storage first.
+create or replace function public.account_photos(who uuid) returns setof text
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.app_owner o where o.user_id = auth.uid()) then raise exception 'not-allowed'; end if;
+  return query select ph.path from public.photos ph where ph.user_id = who;
+end $$;
+
+create or replace function public.delete_account(who uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.app_owner o where o.user_id = auth.uid()) then raise exception 'not-allowed'; end if;
+  if who is null or who = auth.uid() then raise exception 'not-allowed'; end if;
+  delete from auth.users where id = who;
+end $$;
+
+revoke all on function public.am_owner(), public.claim_owner(text), public.all_accounts(), public.account_photos(uuid), public.delete_account(uuid) from public, anon;
+grant execute on function public.am_owner(), public.claim_owner(text), public.all_accounts(), public.account_photos(uuid), public.delete_account(uuid) to authenticated;
+
+drop policy if exists "free photos remove" on storage.objects;
+create policy "free photos remove" on storage.objects for delete to authenticated
+  using (bucket_id = 'photos' and ((storage.foldername(name))[2] = auth.uid()::text or public.plan_boss((storage.foldername(name))[1]) or public.am_owner()));

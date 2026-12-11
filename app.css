@@ -612,3 +612,9 @@ button.sq-p:active { transform: scale(.94); }
 .crop-z input { flex: 1; accent-color: var(--ac); height: 28px; }
 .crop-btns { display: flex; gap: 10px; width: 100%; margin-top: 6px; }
 .crop-btns .btn { flex: 1; }
+/* remove people / delete accounts */
+.crew-p.tap { transition: transform .12s; }
+.crew-p.tap:active { transform: scale(.92); }
+.kick-new { display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 12px 14px; border-radius: 16px; background: var(--card2); border: 1px solid var(--line); font-size: 14px; line-height: 1.35; cursor: pointer; }
+.kick-new input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--ac); }
+.btn.del-acc { color: #ff8a8a; border-color: rgba(255,90,90,.4); }
