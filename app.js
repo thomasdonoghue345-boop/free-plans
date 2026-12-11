@@ -10,13 +10,6 @@ const ACCENTS = { volt: '#D4FF3A', pink: '#FF3D8B', ice: '#3DDCFF', flame: '#FF6
 const PLAN_EMOJIS = ['🍻', '🎉', '🍕', '🎳', '🎬', '🕺', '🏖️', '⚽', '🎮', '🍔', '☕', '🏕️', '🍣', '🎤', '🛍️', '🚗'];
 const IDEA_EMOJIS = ['🎳', '🍻', '🍕', '🎬', '🕺', '🍔', '🎤', '⛳', '🏖️', '🎮', '🍣', '🌮', '🛼', '🧗', '♨️', '🎯'];
 const REACTS = ['😂', '🔥', '💀', '❤️', '👀'];
-const NUDGES = [
-  '{names} 👀 we’re all waiting on you. Tap when you’re free for {plan} → {link}',
-  'Oi {names}. 30 seconds. That’s all it takes. {plan} → {link}',
-  '{names} you’re holding up {plan} and everyone knows it 😤 {link}',
-  'Breaking: {names} still hasn’t said when they’re free. Sources say it takes 2 taps. {link}',
-  '{names} if you don’t fill this in we’re picking a time you can’t do 🙃 {plan} → {link}',
-];
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -82,13 +75,13 @@ const names = (list) => {
   return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} & ${n[n.length - 1]}`;
 };
 
-function toast(msg) {
+function toast(msg, ms = 2200) {
   const t = document.createElement('div');
   t.className = 'toast';
   t.textContent = msg;
   document.body.append(t);
   requestAnimationFrame(() => t.classList.add('in'));
-  setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 300); }, 2200);
+  setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 300); }, ms);
 }
 async function copy(text, msg = 'Copied ✓') {
   let ok = false;
@@ -1396,13 +1389,13 @@ function whenHTML() {
     grid = `<div class="grid parts" id="grid"><span></span>${PARTS.map((p) => `<span class="gh">${p[3]}</span>`).join('')}
       ${days().map((d) => {
         const p = dayParts(d);
-        return `<span class="gd ${p.weekend ? 'we' : ''} ${d === today ? 'today' : ''}"><b>${p.wd}</b><small>${d === today ? 'Today' : `${p.d} ${p.mon}`}</small></span>${PARTS.map((x) => cellHTML(`${d}|${x[0]}`, top)).join('')}`;
+        return `<button class="gd ${p.weekend ? 'we' : ''} ${d === today ? 'today' : ''}" data-fill="${d}" ${d < today ? 'disabled' : ''} aria-label="Free all day ${p.wd} ${p.d}"><b>${p.wd}</b><small>${d === today ? 'Today' : `${p.d} ${p.mon}`}</small></button>${PARTS.map((x) => cellHTML(`${d}|${x[0]}`, top)).join('')}`;
       }).join('')}</div>`;
   }
   const cks = customKeys();
   return `
     <div class="me-row">${av({ user_id: ME.id, name: ME.name })}<input class="in note" id="note" maxlength="60" placeholder="Add a note… (free after 8, can drive)" value="${esc(mine?.note || '')}" enterkeyhint="done"></div>
-    ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>hold or swipe sideways to paint</span></div>` : ''}
+    ${first ? `<div class="legend"><span>tap <b>✅</b></span><span>twice <b>🤷</b></span><span>${P.plan.slot_style === 'hourly' ? 'hold or swipe sideways to paint' : 'tap a day = all day'}</span></div>` : ''}
     ${grid}
     <div class="xtra">
       ${cks.length ? `<div class="sec">Suggested times</div><div class="xgrid grid2">${cks.map((k) => cellHTML(k, top, `<span class="xl"><b>${esc(fmtDay(slotInfo(k).date))}</b><small>${esc(fmtTime(slotInfo(k).time))}</small></span>`)).join('')}</div>` : ''}
@@ -1495,6 +1488,15 @@ function endPaint(cancel) {
 }
 addEventListener('pointerup', () => endPaint(false));
 addEventListener('pointercancel', () => endPaint(true));
+// Tap a day's name: free all day (or clear it if it's already all ✅).
+function fillDay(d) {
+  const ks = $$('#grid .cell:not([disabled])').map((el) => el.dataset.k).filter((k) => k.startsWith(d + '|'));
+  if (!ks.length) return;
+  const all = ks.every((k) => mySlots[k] === 1);
+  pushUndo({ ...mySlots });
+  ks.forEach((k) => setSlot(k, all ? 0 : 1));
+  buzz(all ? 6 : 12); slotsChanged();
+}
 function pushUndo(snap) { undoStack.push(snap); if (undoStack.length > 30) undoStack.shift(); }
 function undoSlots() {
   const snap = undoStack.pop();
@@ -1531,8 +1533,8 @@ const costTxt = (c) => (c ? '£'.repeat(c) : '');
 function ideasHTML() {
   const list = rankIdeas();
   return `<div class="sec-h"><h2>Ideas</h2></div>
-    <button class="pitch" data-act="newIdea"><span>💡</span><b>Pitch an idea</b></button>
-    ${list.length ? list.map(ideaCard).join('') : `<div class="empty"><div class="empty-emo">🦗</div><p>No ideas yet. Be the one.</p></div>`}`;
+    <div class="pitch-row"><button class="pitch" data-act="newIdea"><span>💡</span><b>Pitch an idea</b></button><button class="pitch dice" data-act="rollIdea" aria-label="Random idea"><span>🎲</span></button></div>
+    ${list.length ? list.map(ideaCard).join('') : `<div class="empty"><div class="empty-emo">🦗</div><p>No ideas yet. Pitch one or roll the 🎲</p></div>`}`;
 }
 function ideaCard(i, ix) {
   const mine = i.user_id === ME.id;
@@ -1579,6 +1581,14 @@ function slotOptions(sel) {
   const cks = customKeys();
   return `<option value="">📅 Any time</option>${cks.length ? `<optgroup label="Suggested">${cks.map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(slotLabel(k))}</option>`).join('')}</optgroup>` : ''}${groups}`;
 }
+// 🎲 Fill the idea form with a random mission from Discover (one nobody's pitched yet).
+async function rollIdea() {
+  try { DISC ||= await import('./discover.js'); } catch (e) { console.error(e); toast('Couldn’t load — check your signal'); return; }
+  const taken = new Set(P.ideas.map((i) => i.title.toLowerCase()));
+  const pool = DISC.MISSIONS.filter((m) => !taken.has(m[1].toLowerCase()));
+  const [emoji, title, , cost] = (pool.length ? pool : DISC.MISSIONS)[(Math.random() * (pool.length || DISC.MISSIONS.length)) | 0];
+  buzz(8); openIdeaForm({ emoji, title, cost }, 'How about… 🎲');
+}
 function openIdeaForm(idea = null, title = null) {
   const i = idea || {};
   let emoji = i.emoji || '';
@@ -1593,13 +1603,14 @@ function openIdeaForm(idea = null, title = null) {
     <select class="in" name="slot">${slotOptions(i.slot_key)}</select>
     <button class="btn big" type="submit">${i.id ? 'Save' : 'Pitch it 💡'}</button>
     ${i.id ? `<button type="button" class="btn ghost danger" data-del>Delete idea</button>` : ''}
-    ${title ? `<button type="button" class="link" data-act="close">Skip</button>` : ''}
+    ${title ? `<button type="button" class="link" data-reroll>🎲 Another one</button>` : ''}
   </form>`, (s, close) => {
     const f = $('#ideaForm', s);
     s.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.emo) { emoji = emoji === b.dataset.emo ? '' : b.dataset.emo; $$('.emo', s).forEach((x) => x.classList.toggle('on', x.dataset.emo === emoji)); pop(b); }
       if (b.dataset.c) { cost = +b.dataset.c; $$('#cost button', s).forEach((x) => x.classList.toggle('on', x === b)); }
+      if (b.hasAttribute('data-reroll')) { close(); setTimeout(rollIdea, 320); return; }
       if (b.hasAttribute('data-del')) { close(); B.deleteIdea(i.id).then(reload).catch(fail); toast('Idea deleted'); }
     });
     if (!i.id && !title) setTimeout(() => f.title.focus(), 280);
@@ -1927,8 +1938,9 @@ async function openCard() {
 // ---------- events ----------
 function bindPlanEvents() {
   app.onclick = async (e) => {
-    const t = e.target.closest('[data-tab],[data-act],[data-day],[data-spot]');
+    const t = e.target.closest('[data-tab],[data-act],[data-day],[data-spot],[data-fill]');
     if (!t) return;
+    if (t.dataset.fill) { if (spot) { spot = null; applySpot(); } fillDay(t.dataset.fill); return; }
     if (t.dataset.spot) { spot = spot === t.dataset.spot ? null : t.dataset.spot; buzz(6); applySpot(true); return; }
     if (t.dataset.act === 'unspot') { spot = null; applySpot(); return; }
     if (t.dataset.tab) { tab = t.dataset.tab; renderPlan(); window.scrollTo({ top: 0 }); return; }
@@ -1943,10 +1955,11 @@ function bindPlanEvents() {
         t.disabled = false;
         if (!okSave) return;
         renderPlan(); buzz(12);
-        if (!P.ideas.some((i) => i.user_id === ME.id)) openIdeaForm(null, 'Got an idea? 💡'); else toast('Saved 👊');
+        toast('Saved 👊');
       }
       else if (a === 'addSlot') openAddSlot();
       else if (a === 'newIdea') openIdeaForm();
+      else if (a === 'rollIdea') rollIdea();
       else if (a === 'editIdea') openIdeaForm(P.ideas.find((i) => i.id === id));
       else if (a === 'vote') {
         const v = +t.dataset.v;
@@ -2246,28 +2259,23 @@ async function makeBoardCard(rows, crewName) {
   return c;
 }
 
-// Nudge everyone who hasn't answered: a ping for those with alerts on, a message to copy for the rest.
+// Nudge everyone who hasn't answered: one tap sends the pings, a toast says how it went. No sheet.
 const nameList = (arr) => names(arr.map((n) => ({ name: n })));
 async function doNudge(btn) {
   const w = waitingOn();
-  if (!w.length) return;
-  btn.disabled = true;
+  if (!w.length || btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Nudging…';
   let r = null;
   try { r = await B.nudge(planId); } catch (e) { console.error(e); }
-  btn.disabled = false;
-  if (!r) r = { pushed: [], recent: [], nopush: w.map((m) => m.name), failed: true };
-  if (r.pushed.length && !r.nopush.length && !r.recent.length) { toast(`🔔 Nudged ${nameList(r.pushed)}`); buzz(12); return; }
-  const chase = r.nopush.length ? r.nopush : r.pushed.length ? [] : r.recent;
-  const msg = NUDGES[(Math.random() * NUDGES.length) | 0].replace('{names}', nameList(chase)).replace('{plan}', `${P.plan.emoji} ${P.plan.name}`).replace('{link}', absLink(`/p/${planId}`));
-  const lines = [];
-  if (r.pushed.length) lines.push(`<p>🔔 Pinged <b>${esc(nameList(r.pushed))}</b></p>`);
-  if (r.recent.length) lines.push(`<p class="muted">⏳ ${esc(nameList(r.recent))} ${r.recent.length === 1 ? 'was' : 'were'} nudged in the last 3 hours</p>`);
-  if (r.nopush.length && !r.failed) lines.push(`<p class="muted"><b>${esc(nameList(r.nopush))}</b> ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on</p>`);
-  openSheet(`<div class="center-s"><div class="join-emo">👀</div><h2 class="sheet-h">Nudge</h2>${lines.join('')}
-    ${chase.length ? `<p class="muted small">Send this in the group chat:</p><div class="nudge-msg">${esc(msg)}</div><button class="btn big" data-cp>Copy message</button>`
-      : '<button class="btn big" data-act="close">Nice</button>'}</div>`, (s) => {
-    $('[data-cp]', s)?.addEventListener('click', () => copy(msg, 'Copied 😈 paste it in the chat'));
-  });
+  if (!r) { btn.disabled = false; btn.textContent = 'Nudge 🔔'; toast('Couldn’t nudge — try again'); return; }
+  const bits = [];
+  if (r.pushed.length) bits.push(`🔔 Nudged ${nameList(r.pushed)}`);
+  if (r.nopush.length) bits.push(`🔕 ${nameList(r.nopush)} ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on`);
+  if (r.recent.length) bits.push(`⏳ ${nameList(r.recent)} already nudged`);
+  btn.textContent = r.pushed.length ? 'Nudged ✓' : 'Nudge 🔔';
+  btn.disabled = !!r.pushed.length;
+  if (r.pushed.length) buzz(12);
+  toast(bits.join(' · ') || 'Nudged ✓', bits.length > 1 ? 4000 : 2600);
 }
 function openAddSlot() {
   const today = londonToday();
