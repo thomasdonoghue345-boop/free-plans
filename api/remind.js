@@ -14,7 +14,10 @@ const send = (res, code, body) => {
 
 export default async function handler(req, res) {
   const key = process.env.CRON_SECRET, priv = process.env.VAPID_PRIVATE_KEY, pub = CONFIG.VAPID_PUBLIC;
-  if (!key || !priv || !pub) return send(res, 503, { error: 'not-setup' });
+  if (!key || !priv || !pub) {
+    const missing = [!key && 'CRON_SECRET', !priv && 'VAPID_PRIVATE_KEY', !pub && 'VAPID_PUBLIC'].filter(Boolean);
+    return send(res, 503, { error: 'not-setup', missing });
+  }
   if (String(req.headers.authorization || '') !== `Bearer ${key}`) return send(res, 401, { error: 'no' });
   const dry = /[?&]check=1\b/.test(req.url || '');
 
