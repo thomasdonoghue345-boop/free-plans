@@ -744,14 +744,14 @@ async function fillAlerts() {
   const st = await alertStatus();
   if (!$('#alerts')) return;
   if (ls.get('alertsX') || !['off', 'add-home', 'open-safari', 'open-browser'].includes(st)) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when it matters</b><small>When a mate nudges you, and the night before a plan. Nothing else.</small></span>
+  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when it matters</b><small>When a plan’s locked, the night before, and if you forget to answer. Nothing else.</small></span>
     ${st === 'off' ? '<button class="chip acc" data-act="alertsOn">Turn on</button>' : `<button class="chip acc" data-act="alertsHow" data-st="${st}">How?</button>`}
     <button class="ac-x" data-act="alertsX" aria-label="Hide">✕</button></div>`;
 }
 async function fillAlertRow(box) {
   if (!box) return;
   const st = await alertStatus();
-  const txt = { on: 'On — nudges + the night before a plan', off: 'Off', denied: 'Blocked in your phone’s settings', unsupported: 'This browser can’t do alerts' }[st] || 'Needs one quick step';
+  const txt = { on: 'On — locked plans, reminders, nudges', off: 'Off', denied: 'Blocked in your phone’s settings', unsupported: 'This browser can’t do alerts' }[st] || 'Needs one quick step';
   box.innerHTML = `<span class="ar-m"><b>🔔 Alerts</b><small>${txt}</small></span>
     ${st === 'on' ? '<button class="chip" data-al="off">Turn off</button>' : st === 'off' ? '<button class="chip acc" data-al="on">Turn on</button>' : st === 'unsupported' ? '' : `<button class="chip acc" data-al="how">How?</button>`}`;
   const b = $('[data-al]', box);
@@ -772,7 +772,7 @@ function openAlertsHow(st) {
     denied: ['Open your phone’s <b>Settings</b>', 'Find FREE? (or your browser) → <b>Notifications</b> → allow', 'Come back and tap <b>Turn on</b>'],
   }[st] || ['This browser can’t do alerts — try Safari on iPhone or Chrome on Android'];
   openSheet(`<div class="center-s"><div class="join-emo">🔔</div><h2 class="sheet-h">Get alerts</h2>
-    <p class="muted">Only when a mate nudges you, and the night before a plan.</p>
+    <p class="muted">Only when a plan’s locked, the night before, and if you forget to answer.</p>
     <ol class="steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol><button class="btn big" data-act="close">Got it</button></div>`);
 }
 const fewNames = (a) => (a.length <= 4 ? a.join(', ') : `${a.slice(0, 3).join(', ')} +${a.length - 3}`);
@@ -1136,10 +1136,22 @@ async function setDeclined(v) {
     Object.assign(m, patch);
     renderPlan(); buzz(8);
     toast(v ? 'You’re out ❌ (everyone can see)' : 'Back in 👊 Tap when you’re free');
+    if (v) checkAllIn();
   } catch (e) {
     console.error(e);
     toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Didn’t save — try again');
   }
+}
+// After you answer: if you were the last one, the plan maker gets a ping with the best time (once per plan).
+async function checkAllIn() {
+  if (!P || P.plan.locked || P.plan.allin_pinged || !B.ping) return;
+  const id = planId;
+  const j = await B.ping(id, 'allin');
+  if (!j?.allin || planId !== id) return;
+  P.plan.allin_pinged = new Date().toISOString();
+  try { await reload(); renderPlan(); } catch {}
+  if (j.to_me) { const b = rankSlots()[0]; toast(`🙌 Everyone’s answered${b ? ` — ${slotLabel(b.key)} works best` : ''}`, 4000); }
+  else toast(j.sent ? `🙌 You were the last one — told ${j.maker || 'the maker'} to lock it in` : `🙌 Everyone’s answered — tell ${j.maker || 'the maker'} to lock it in`, 4000);
 }
 const slotsOf = (m) => (m.user_id === ME.id ? mySlots : m.slots || {});
 const memberName = (uid) => P.members.find((m) => m.user_id === uid)?.name || 'Someone';
@@ -1828,7 +1840,9 @@ function openLockConfirm(k, ideaId) {
       try {
         await B.updatePlan(planId, { locked });
         ls.set('seenlock_' + planId, locked.locked_at);
+        const told = B.ping?.(planId, 'lock');
         close(); tab = 'plan'; await reload(); renderPlan(); confetti();
+        told?.then((j) => { if (j?.sent) toast('🔒 Locked in — everyone’s been pinged 🔔', 3000); });
       } catch (e) { fail(e); }
     };
   });
@@ -1968,6 +1982,7 @@ function bindPlanEvents() {
         if (!okSave) return;
         renderPlan(); buzz(12);
         toast('Saved 👊');
+        checkAllIn();
       }
       else if (a === 'addSlot') openAddSlot();
       else if (a === 'newIdea') openIdeaForm();

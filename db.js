@@ -193,6 +193,15 @@ async function supabaseBackend(cfg) {
       if (!r.ok) throw new Error(j.error || 'nudge-failed');
       return j;
     },
+    // After locking ('lock') or answering ('allin'): the server tells the others. Never throws.
+    async ping(planId, kind) {
+      try {
+        const token = (await sb.auth.getSession()).data.session?.access_token;
+        if (!token) return {};
+        const r = await fetch('/api/ping', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ plan: planId, kind }) });
+        return r.ok ? await r.json() : {};
+      } catch { return {}; }
+    },
     // Who in the crew has alerts on (null = can't tell yet, e.g. before the database update).
     alertsOn: (crewId) => alertsOn(crewId),
     async avatars() {
@@ -489,6 +498,25 @@ function demoBackend() {
       // demo: people with alerts on count as pinged
       const on = (p) => !!db.alerts?.[p.id];
       return { pushed: fresh.filter(on).map((p) => p.name), nopush: fresh.filter((p) => !on(p)).map((p) => p.name), recent: waiting.filter((p) => !fresh.includes(p)).map((p) => p.name) };
+    },
+    async ping(planId, kind) {
+      const plan = db.plans.find((p) => p.id === planId);
+      if (!cur || !plan || !inCrew(plan.crew_id)) return {};
+      const people = crewPeople(plan.crew_id), mem = (u) => db.members.find((m) => m.plan_id === planId && m.user_id === u);
+      const firstName = (n) => String(n || 'Someone').trim().split(/\s+/)[0];
+      if (kind === 'lock') {
+        const at = plan.locked?.at;
+        if (!at || plan.lock_pinged === String(at) || +at < Date.now()) return { sent: 0 };
+        plan.lock_pinged = String(at); save();
+        return { sent: people.filter((p) => p.id !== cur.id && db.alerts?.[p.id] && !mem(p.id)?.declined).length };
+      }
+      if (plan.locked || plan.allin_pinged || people.length < 2) return { allin: false };
+      if (!people.every((p) => mem(p.id)?.done || mem(p.id)?.declined) || !people.some((p) => mem(p.id)?.done && !mem(p.id)?.declined)) return { allin: false };
+      const joined = new Set(people.map((p) => firstName(p.name).toLowerCase()));
+      if ((plan.expected || []).some((n) => !joined.has(firstName(n).toLowerCase()))) return { allin: false };
+      plan.allin_pinged = now(); save();
+      const maker = db.profiles[plan.creator] || plan.creator_name;
+      return { allin: true, to_me: plan.creator === cur.id, maker: firstName(maker), best: '', sent: plan.creator !== cur.id && db.alerts?.[plan.creator] ? 1 : 0 };
     },
     async avatars() { return Object.entries(db.avatars || {}).map(([id, avatar]) => ({ id, avatar })); },
     async setAvatar(avatar) { need(); db.avatars = { ...(db.avatars || {}) }; if (avatar) db.avatars[cur.id] = avatar; else delete db.avatars[cur.id]; save(); },

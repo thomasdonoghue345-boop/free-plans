@@ -575,3 +575,104 @@ begin
 end $$;
 revoke all on function public.due_reminders(text, boolean) from public;
 grant execute on function public.due_reminders(text, boolean) to anon, authenticated;
+
+-- ================= "It's locked" ping, auto-nudge, "everyone's in" ping =================
+
+alter table public.plans add column if not exists lock_pinged text;
+alter table public.plans add column if not exists auto_nudged timestamptz;
+alter table public.plans add column if not exists allin_pinged timestamptz;
+
+-- "It's locked": right after someone locks a plan, their app asks for everyone else's phones (not people
+-- who said they can't make it). Each locked time is only sent once; locking a different time later says
+-- it moved. Crew members only, and only for a time that hasn't happened yet.
+create or replace function public.lock_ping(plan text)
+returns table (title text, emoji text, slot_when text, place text, by_name text, moved boolean, ep text, k256 text, kauth text)
+language plpgsql security definer set search_path = '' as $$
+declare p public.plans; prev text;
+begin
+  select * into p from public.plans pl where pl.id = plan for update;
+  if p.crew_id is null or not public.in_crew(p.crew_id) then raise exception 'not-in-crew'; end if;
+  if p.locked is null or p.lock_pinged is not distinct from (p.locked->>'at') then return; end if;
+  if (p.locked->>'at') !~ '^\d{10,15}$' or (p.locked->>'at')::bigint < extract(epoch from now()) * 1000 then return; end if;
+  prev := p.lock_pinged;
+  update public.plans pl set lock_pinged = p.locked->>'at' where pl.id = plan;
+  return query
+  select p.locked->>'title', p.locked->>'emoji', p.locked->>'when', coalesce(nullif(p.locked->>'place', ''), p.place->>'name'),
+    (select pr.name from public.profiles pr where pr.id = auth.uid()), prev is not null, s.endpoint, s.p256dh, s.auth
+  from public.crew_members cm join public.push_subs s on s.user_id = cm.user_id
+  where cm.crew_id = p.crew_id and cm.user_id <> auth.uid()
+    and not exists (select 1 from public.members m where m.plan_id = plan and m.user_id = cm.user_id and m.declined);
+end $$;
+revoke all on function public.lock_ping(text) from public, anon;
+grant execute on function public.lock_ping(text) to authenticated;
+
+-- "Everyone's in": after someone answers, their app asks if that was the last one. If everyone in the crew
+-- (and everyone the plan is waiting on by name) has answered, this says so once per plan, with the
+-- tally of who's free when, and the plan maker's phones (none if the maker is the one asking).
+-- No rows = not everyone has answered yet (or it was already said).
+create or replace function public.allin_ping(plan text)
+returns table (to_me boolean, maker text, plan_name text, plan_emoji text, tally jsonb, ep text, k256 text, kauth text)
+language plpgsql security definer set search_path = '' as $$
+declare p public.plans; t jsonb;
+begin
+  select * into p from public.plans pl where pl.id = plan for update;
+  if p.crew_id is null or not public.in_crew(p.crew_id) then raise exception 'not-in-crew'; end if;
+  if p.locked is not null or p.allin_pinged is not null then return; end if;
+  if (select count(*) from public.crew_members cm where cm.crew_id = p.crew_id) < 2 then return; end if;
+  if exists (select 1 from public.crew_members cm where cm.crew_id = p.crew_id and not exists (
+      select 1 from public.members m where m.plan_id = plan and m.user_id = cm.user_id and (m.done or m.declined))) then return; end if;
+  if not exists (select 1 from public.members m join public.crew_members cm on cm.user_id = m.user_id and cm.crew_id = p.crew_id
+      where m.plan_id = plan and m.done and not m.declined) then return; end if;
+  if exists (select 1 from unnest(p.expected) n where lower((regexp_split_to_array(btrim(n), '\s+'))[1]) not in (
+      select lower((regexp_split_to_array(btrim(pr.name), '\s+'))[1]) from public.crew_members cm
+      join public.profiles pr on pr.id = cm.user_id where cm.crew_id = p.crew_id)) then return; end if;
+  update public.plans pl set allin_pinged = now() where pl.id = plan;
+  select coalesce(jsonb_object_agg(x.k, jsonb_build_array(x.f, x.mb, x.mc)), '{}') into t from (
+    select e.key as k, count(*) filter (where e.value = '1') as f, count(*) filter (where e.value = '2') as mb,
+      count(*) filter (where m.user_id = any(p.must_come) and e.value in ('1', '2')) as mc
+    from public.members m
+    join public.crew_members cm on cm.user_id = m.user_id and cm.crew_id = p.crew_id
+    cross join lateral jsonb_each(m.slots) e
+    where m.plan_id = plan and not m.declined
+      and (case when e.key like 'c|%' then exists (select 1 from public.custom_slots c where c.plan_id = plan and c.key = e.key)
+           else split_part(e.key, '|', 1) between p.start_date::text and p.end_date::text end)
+    group by e.key) x;
+  return query
+  select p.creator = auth.uid(), pr.name, p.name, p.emoji, t, s.endpoint, s.p256dh, s.auth
+  from (select 1) one
+  left join public.profiles pr on pr.id = p.creator
+  left join public.push_subs s on s.user_id = p.creator and p.creator <> auth.uid()
+    and exists (select 1 from public.crew_members cm where cm.crew_id = p.crew_id and cm.user_id = p.creator);
+end $$;
+revoke all on function public.allin_ping(text) from public, anon;
+grant execute on function public.allin_ping(text) to authenticated;
+
+-- Auto-nudge: once a day (same server run and key as the "happening tomorrow" alerts) every open plan
+-- made at least 20 hours ago nudges the people who still haven't answered. Once per plan, and not
+-- anyone a mate nudged in the last 3 hours.
+create or replace function public.due_nudges(key text, dry boolean default false)
+returns table (plan_id text, plan_name text, plan_emoji text, ep text, k256 text, kauth text)
+language plpgsql security definer set search_path = '' as $$
+declare today date := (now() at time zone 'Europe/London')::date;
+begin
+  if key is null or not exists (select 1 from public.app_keys k where k.name = 'remind'
+      and k.hash = encode(sha256(convert_to(key, 'UTF8')), 'hex')) then
+    raise exception 'bad-key';
+  end if;
+  return query
+  with due as (
+    select p.id, p.crew_id, p.name, p.emoji from public.plans p
+    where p.locked is null and p.auto_nudged is null and p.crew_id is not null
+      and p.created_at < now() - interval '20 hours' and p.end_date >= today
+  ), marked as (
+    update public.plans p set auto_nudged = now() from due where p.id = due.id and not dry returning p.id
+  )
+  select d.id, d.name, d.emoji, s.endpoint, s.p256dh, s.auth
+  from due d
+  join public.crew_members cm on cm.crew_id = d.crew_id
+  join public.push_subs s on s.user_id = cm.user_id
+  where not exists (select 1 from public.members m where m.plan_id = d.id and m.user_id = cm.user_id and (m.done or m.declined))
+    and not exists (select 1 from public.nudges n where n.plan_id = d.id and n.to_user = cm.user_id and n.at > now() - interval '3 hours');
+end $$;
+revoke all on function public.due_nudges(text, boolean) from public;
+grant execute on function public.due_nudges(text, boolean) to anon, authenticated;
