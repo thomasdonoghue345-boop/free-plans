@@ -35,22 +35,67 @@ const okPic = (v) => typeof v === 'string' && v.length < 150000 && /^data:image\
 async function loadAvatars() {
   try { AV.clear(); (await B.avatars()).forEach((r) => { if (okPic(r.avatar)) AV.set(r.id, r.avatar); }); } catch (e) { console.error(e); }
 }
-function shrinkImage(file, size = 160) {
-  return new Promise((res, rej) => {
-    const img = new Image(), url = URL.createObjectURL(file);
-    img.onload = () => {
-      const c = document.createElement('canvas'); c.width = c.height = size;
-      const s = Math.min(img.naturalWidth, img.naturalHeight);
-      c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
-      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.8));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad-image')); };
-    img.src = url;
-  });
-}
-async function savePic(file) {
-  try { const url = await shrinkImage(file); await B.setAvatar(url); AV.set(ME.id, url); toast('Looking good 📸'); }
-  catch (e) { console.error(e); toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t use that photo — try another'); }
+// Pick a photo, then drag / pinch / slide to fit it in the circle.
+function openCropper(file) {
+  const fail = () => toast('Couldn’t use that photo — try another');
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onerror = () => { URL.revokeObjectURL(url); fail(); };
+  img.onload = () => {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    if (!W || !H) { URL.revokeObjectURL(url); return fail(); }
+    let V = 0, b = 1, z = 1, x = 0, y = 0;
+    const MAXZ = 5;
+    openSheet(`<div class="center-s crop-s"><h2 class="sheet-h">Fit your photo</h2><p class="muted small">Drag to move · pinch or slide to zoom</p>
+      <div class="crop" id="crop"><img src="${url}" alt="" draggable="false"><div class="crop-ring"></div></div>
+      <div class="crop-z"><span>－</span><input type="range" id="cropZ" min="1" max="${MAXZ}" step="0.01" value="1" aria-label="Zoom"><span>＋</span></div>
+      <div class="crop-btns"><button class="btn ghost" data-act="close">Cancel</button><button class="btn" id="cropOk">Save</button></div></div>`, (s, close) => {
+      const box = $('#crop', s), pic = $('img', box), zr = $('#cropZ', s);
+      const fit = () => { const sc = b * z; x = Math.min(0, Math.max(V - W * sc, x)); y = Math.min(0, Math.max(V - H * sc, y)); };
+      const draw = () => { pic.style.transform = `translate(${x}px,${y}px) scale(${z})`; zr.value = z; };
+      const zoomAt = (nz, px, py) => { nz = Math.min(MAXZ, Math.max(1, nz)); const k = nz / z; x = px - (px - x) * k; y = py - (py - y) * k; z = nz; fit(); draw(); };
+      const setup = () => {
+        const nv = box.clientWidth; if (!nv) return;
+        const cx = V ? (V / 2 - x) / (b * z) : W / 2, cy = V ? (V / 2 - y) / (b * z) : H / 2;
+        V = nv; b = V / Math.min(W, H);
+        pic.style.width = W * b + 'px'; pic.style.height = H * b + 'px';
+        x = V / 2 - cx * b * z; y = V / 2 - cy * b * z; fit(); draw();
+      };
+      setup(); requestAnimationFrame(setup);
+      const ro = window.ResizeObserver ? new ResizeObserver(setup) : null; ro?.observe(box);
+      const pts = new Map(); let last = null;
+      const local = (e) => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+      const snap = () => { const a = [...pts.values()]; if (a.length >= 2) { const [p, q] = a; return { mx: (p[0] + q[0]) / 2, my: (p[1] + q[1]) / 2, d: Math.hypot(p[0] - q[0], p[1] - q[1]) }; } return a.length ? { mx: a[0][0], my: a[0][1], d: 0 } : null; };
+      box.onpointerdown = (e) => { e.preventDefault(); box.setPointerCapture?.(e.pointerId); pts.set(e.pointerId, local(e)); last = snap(); };
+      box.onpointermove = (e) => {
+        if (!pts.has(e.pointerId)) return;
+        pts.set(e.pointerId, local(e)); const now = snap(); if (!now || !last) return;
+        x += now.mx - last.mx; y += now.my - last.my; fit();
+        if (now.d && last.d) zoomAt(z * now.d / last.d, now.mx, now.my); else draw();
+        last = now;
+      };
+      box.onpointerup = box.onpointercancel = (e) => { pts.delete(e.pointerId); last = snap(); };
+      box.addEventListener('wheel', (e) => { e.preventDefault(); const [px, py] = local(e); zoomAt(z * Math.exp(-e.deltaY / 300), px, py); }, { passive: false });
+      zr.oninput = () => zoomAt(+zr.value, V / 2, V / 2);
+      const bye = () => { ro?.disconnect(); setTimeout(() => URL.revokeObjectURL(url), 400); };
+      s.closest('.sheet-wrap').querySelector('.sheet-bg').addEventListener('click', bye);
+      $('[data-act=close]', s).addEventListener('click', bye);
+      $('#cropOk', s).onclick = async (e) => {
+        const btn = e.currentTarget; if (btn.disabled) return; btn.disabled = true; btn.classList.add('busy');
+        try {
+          const sc = b * z, OUT = 240, c = document.createElement('canvas'); c.width = c.height = OUT;
+          const g = c.getContext('2d'); g.fillStyle = '#222'; g.fillRect(0, 0, OUT, OUT); g.imageSmoothingQuality = 'high';
+          g.drawImage(img, -x / sc, -y / sc, V / sc, V / sc, 0, 0, OUT, OUT);
+          let out; for (let q = 0.85; ; q -= 0.1) { out = c.toDataURL('image/jpeg', q); if (out.length < 140000 || q < 0.4) break; }
+          if (!okPic(out)) throw new Error('bad-image');
+          await B.setAvatar(out); AV.set(ME.id, out); bye(); close(); toast('Looking good 📸'); renderHome();
+        } catch (er) {
+          console.error(er); btn.disabled = false; btn.classList.remove('busy');
+          toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t save that — try again');
+        }
+      };
+    });
+  };
+  img.src = url;
 }
 const fmtRange = (a, b) => (a === b ? fmtDay(a) : `${fmtDay(a)} – ${fmtDay(b)}`);
 function av(m, i = 0, size = '') {
@@ -346,7 +391,7 @@ async function renderHome() {
       ${AV.has(ME.id) ? '<button class="link" data-rmpic>Remove photo</button>' : ''}
       <button class="link" data-out>Log out</button>
       <button class="link del-plan" data-delacc>Delete account</button></div>`, (s, close) => {
-      $('#avFile', s).onchange = async (ev) => { const file = ev.target.files?.[0]; if (!file) return; await savePic(file); close(); renderHome(); };
+      $('#avFile', s).onchange = (ev) => { const file = ev.target.files?.[0]; if (!file) return; close(); setTimeout(() => openCropper(file), 220); };
       $('[data-rmpic]', s)?.addEventListener('click', async () => { try { await B.setAvatar(null); AV.delete(ME.id); close(); renderHome(); } catch (er) { fail(er); } });
       $('#rn', s).onsubmit = async (ev) => { ev.preventDefault(); const n = ev.target.n.value.trim(); if (!n) return; try { await B.rename(n); ME = B.me(); close(); renderHome(); } catch (er) { fail(er); } };
       $('[data-out]', s).onclick = async () => { await alertsOff(); await B.signOut(); ME = null; CREWS = []; CREW = null; crewsLoaded = false; close(); renderHome(); };

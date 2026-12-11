@@ -602,3 +602,13 @@ button.sq-p:active { transform: scale(.94); }
 .crew-p .mute { position: absolute; left: -3px; top: -3px; font-style: normal; font-size: 11px; line-height: 1; background: var(--bg, #000); border-radius: 999px; padding: 1px; }
 .lk-remind { margin: 2px 0 0; }
 .crew-k { margin: 8px 0 0; }
+/* photo crop */
+.crop-s .sheet-h { margin: 4px 0 2px; }
+.crop { position: relative; width: min(78vw, 300px, calc(100svh - 330px)); aspect-ratio: 1; margin: 6px auto 0; overflow: hidden; border-radius: 22px; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.crop:active { cursor: grabbing; }
+.crop img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; pointer-events: none; -webkit-user-drag: none; }
+.crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0,0,0,.55); border: 2px solid rgba(255,255,255,.85); pointer-events: none; }
+.crop-z { display: flex; align-items: center; gap: 10px; width: min(78vw, 300px); margin: 0 auto; color: var(--mut); font-weight: 800; }
+.crop-z input { flex: 1; accent-color: var(--ac); height: 28px; }
+.crop-btns { display: flex; gap: 10px; width: 100%; margin-top: 6px; }
+.crop-btns .btn { flex: 1; }
