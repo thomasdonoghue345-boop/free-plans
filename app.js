@@ -205,7 +205,7 @@ function leavePlan() {
   // Unsaved taps belong to the plan being left — save them there, never into the next plan.
   if (dirty && planId && B) B.saveMe(planId, { slots: { ...mySlots } }).catch(() => {});
   unwatch?.(); unwatch = null; picsUnwatch?.(); picsUnwatch = null; PICS = null; P = null; planId = null; dirty = false; mySlots = {};
-  clearInterval(cdTimer); openComments.clear(); hourDay = null; tab = 'when';
+  clearInterval(cdTimer); openComments.clear(); hourDay = null; tab = 'when'; spot = null;
 }
 
 // ---------- boot ----------
@@ -1093,7 +1093,7 @@ function renderPlan() {
   main.innerHTML = (tab === 'when' ? whenHTML() : tab === 'ideas' ? ideasHTML() : tab === 'pics' ? picsHTML() : planHTML()) + footer;
   $('#dock').innerHTML = tab === 'when' ? dockHTML() : '';
   document.body.classList.toggle('has-dock', tab === 'when');
-  if (tab === 'when') bindGrid();
+  if (tab === 'when') { bindGrid(); applySpot(); }
   tickNumbers();
   startCountdown();
 }
@@ -1146,14 +1146,15 @@ function overviewHTML() {
     const s = slots[0], top = ideas[0] && ideas[0].v.score > 0 ? ideas[0] : null;
     const next = slots.slice(1, 3).map((x) => `${slotLabel(x.key)} (${x.free.length})`).join(' · ');
     const wx = wxText(slotInfo(s.key).date);
-    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} in${s.maybe.length ? ` · ${s.maybe.length} maybe` : ''}${wx ? ` · ${esc(wx)}` : ''}</small>${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
-      ${isBoss() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : avStack(s.free, 3, 'xs')}</div>`);
+    const nope = P.members.filter((m) => !m.declined && m.done && !s.free.includes(m) && !s.maybe.includes(m));
+    rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>${esc(slotLabel(s.key))}</b><small>Best time · ${s.free.length} of ${P.members.filter((m) => !m.declined).length} free${wx ? ` · ${esc(wx)}` : ''}</small>
+      <small class="ov-who">✅ ${esc(names(s.free.map((m) => (m.user_id === ME?.id ? { ...m, name: 'You' } : m))))}${s.maybe.length ? ` <span>· 🤷 ${esc(names(s.maybe))}</span>` : ''}${nope.length ? ` <span>· 🚫 ${esc(names(nope))}</span>` : ''}</small>
+      ${next ? `<small class="ov-next">Backups: ${esc(next)}</small>` : ''}</span>
+      ${isBoss() ? `<button class="chip acc" data-act="lock" data-k="${s.key}" data-idea="${top?.id || ''}">Lock 🔒</button>` : ''}</div>`);
   } else {
     rows.push(`<div class="ov-row ov-best"><span class="ov-ic">🔥</span><span class="ov-m"><b>No best time yet</b><small>Tap when you’re free below</small></span></div>`);
   }
-  if (w.length) rows.push(`<div class="ov-row ov-wait"><span class="ov-ic">⏳</span><span class="ov-m"><b>Waiting on ${w.length}</b><small>${esc(names(w))}</small></span><button class="chip" data-act="nudge">Nudge</button></div>`);
-  else if (P.members.length > 1) rows.push(`<div class="ov-row"><span class="ov-ic">✅</span><span class="ov-m"><b>${me() && !me().done && !me().declined ? 'Everyone else has answered' : 'Everyone’s answered'}</b></span></div>`);
-  if (out.length) rows.push(`<div class="ov-row ov-out"><span class="ov-ic">❌</span><span class="ov-m"><b>Can’t make it</b><small>${esc(names(out))}</small></span></div>`);
+  if (P.members.length > 1 || w.length) rows.push(ovSquadHTML(w, out, !!L));
   if (ideas[0]) rows.push(`<button class="ov-row" data-tab="ideas"><span class="ov-ic">${esc(ideas[0].emoji || '💡')}</span><span class="ov-m"><b>${esc(ideas[0].title)}</b><small>Top idea · by ${ideas[0].user_id === ME.id ? 'you' : esc(memberName(ideas[0].user_id).split(' ')[0])} · 🔥 ${ideas[0].v.fire.length} · 👍 ${ideas[0].v.up.length}${ideas.length > 1 ? ` · ${ideas.length - 1} more` : ''}</small></span><span class="pr-go">›</span></button>`);
   else rows.push(`<button class="ov-row" data-act="newIdea"><span class="ov-ic">💡</span><span class="ov-m"><b>Got an idea?</b><small>Add what to do</small></span><span class="pr-go">›</span></button>`);
   const you = respondHTML(me());
@@ -1161,13 +1162,79 @@ function overviewHTML() {
   return `<div class="ov">${rows.join('')}</div>`;
 }
 
+// Everyone's face with how they answered. Tap a face to light up their picks on the calendar.
+function ovSquadHTML(w, out, locked) {
+  const picks = (m) => Object.values(slotsOf(m)).filter((v) => v).length;
+  const ans = P.members.filter((m) => m.done && !m.declined).sort((a, b) => picks(b) - picks(a));
+  const wait = w.filter((m) => !m.ghost), ghosts = w.filter((m) => m.ghost);
+  const meWaiting = me() && !me().done && !me().declined ? [me()] : [];
+  const person = (m, st) => {
+    const first = m.user_id === ME?.id ? 'You' : m.name.trim().split(/\s+/)[0];
+    const n = picks(m);
+    const sub = st === 'in' ? `${n} pick${n === 1 ? '' : 's'}` : st === 'wait' ? 'waiting' : st === 'out' ? 'can’t' : 'not on yet';
+    const badge = st === 'in' ? '✅' : st === 'wait' ? '⏳' : st === 'out' ? '❌' : '👻';
+    const inner = `<span class="sq-av">${m.ghost ? `<span class="av sm ghost">${esc(initials(m.name))}</span>` : av(m, 0, 'sm')}<i>${badge}</i></span><b>${esc(first)}</b><small>${sub}</small>`;
+    return m.ghost ? `<span class="sq-p sq-${st}">${inner}</span>` : `<button class="sq-p sq-${st} ${spot === m.user_id ? 'on' : ''}" data-spot="${esc(m.user_id)}" aria-label="Show ${esc(first)}’s picks">${inner}</button>`;
+  };
+  const answered = ans.length, total = P.members.length + ghosts.length;
+  const head = w.length ? `${answered} of ${total} answered` : meWaiting.length ? 'Everyone else has answered' : 'Everyone’s answered ✅';
+  return `<div class="ov-row ov-squad"><div class="sq-top"><span class="ov-m"><b>👥 ${head}</b>${locked ? '' : '<small>Tap a face to see their picks</small>'}</span>${w.length ? `<button class="chip" data-act="nudge">Nudge ${w.length}</button>` : ''}</div>
+    <div class="sq-list">${[...ans.map((m) => person(m, 'in')), ...meWaiting.map((m) => person(m, 'wait')), ...wait.map((m) => person(m, 'wait')), ...out.map((m) => person(m, 'out')), ...ghosts.map((m) => person(m, 'ghost'))].join('')}</div></div>`;
+}
+
 // ---------- WHEN tab ----------
+// Little faces of everyone else who picked this slot (free first, then maybe, faded). Your own pick is the big ✅.
+function facesHTML(t, max) {
+  const meId = ME?.id;
+  const list = [...t.free.filter((m) => m.user_id !== meId).map((m) => [m, 1]), ...t.maybe.filter((m) => m.user_id !== meId).map((m) => [m, 2])];
+  if (!list.length) return '';
+  const shown = list.length > max ? list.slice(0, max - 1) : list;
+  const more = list.length - shown.length;
+  return `<span class="fc">${shown.map(([m, v]) => {
+    const pic = AV.get(m.user_id);
+    return `<span class="f${v === 2 ? ' mb' : ''}${pic ? ' pic' : ''}" style="--hu:${hue(m.user_id)}${pic ? `;background-image:url(${pic})` : ''}">${pic ? '' : esc(initials(m.name)[0])}</span>`;
+  }).join('')}${more ? `<span class="f more">+${more}</span>` : ''}</span>`;
+}
+const facesMax = (el) => (el.closest('.hours') ? 9 : el.closest('.grid2') ? 6 : 4);
 function cellHTML(k, top, label = '') {
   const t = tally(k);
   const st = mySlots[k] || 0;
   const h = heatOf(t);
   const past = slotStart(k) + 3600e3 < Date.now();
-  return `<button class="cell s${st} ${h > 0.55 ? 'hot' : ''} ${k === top ? 'top' : ''}" data-k="${k}" style="--h:${h.toFixed(3)}" ${past ? 'disabled' : ''} aria-label="${esc(slotLabel(k))}">${label}<i class="mk"></i>${t.free.length ? `<em>${t.free.length}</em>` : ''}</button>`;
+  const max = P.plan.slot_style === 'hourly' && !label ? 9 : label ? 6 : 4;
+  const f = facesHTML(t, max);
+  const sp = spotOf(k);
+  return `<button class="cell s${st} ${h > 0.55 ? 'hot' : ''} ${k === top ? 'top' : ''} ${f ? 'has-f' : ''} ${sp ? 'sp' + sp : ''}" data-k="${k}" style="--h:${h.toFixed(3)}" ${past ? 'disabled' : ''} aria-label="${esc(slotLabel(k))}">${label}<i class="mk"></i>${f}</button>`;
+}
+let spot = null; // user id whose picks are lit up on the calendar
+const spotMember = () => (spot && P?.members.find((m) => m.user_id === spot)) || null;
+function spotOf(k) { const m = spotMember(); return m ? slotsOf(m)[k] || 0 : 0; }
+function applySpot(scroll) {
+  const m = spotMember();
+  if (!m) spot = null;
+  const main = $('#main');
+  if (!main) return;
+  main.classList.toggle('spotting', !!m);
+  document.body.classList.toggle('spotting', !!m);
+  if (m) main.style.setProperty('--sph', hue(m.user_id)); else main.style.removeProperty('--sph');
+  const sl = m ? slotsOf(m) : {};
+  $$('.cell', main).forEach((el) => { const v = sl[el.dataset.k] || 0; el.classList.toggle('sp1', v === 1); el.classList.toggle('sp2', v === 2); });
+  $$('.dchip', main).forEach((el) => el.classList.toggle('sp', !!m && HOURS.some((h) => sl[`${el.dataset.day}|h${h}`])));
+  $$('[data-spot]').forEach((el) => el.classList.toggle('on', el.dataset.spot === spot));
+  const bar = $('#spotBar');
+  if (bar) {
+    bar.hidden = !m;
+    if (m) {
+      const n = Object.values(sl).filter((v) => v === 1).length, mb = Object.values(sl).filter((v) => v === 2).length;
+      const who = m.user_id === ME?.id ? 'Your' : `${esc(m.name.trim().split(/\s+/)[0])}’s`;
+      bar.innerHTML = `${av(m, 0, 'xs')}<span><b>${who} picks</b><small>${m.declined ? 'Can’t make it ❌' : n || mb ? `✅ ${n}${mb ? ` · 🤷 ${mb}` : ''}` : 'Nothing picked yet'}</small></span><button class="chip sm" data-act="unspot">Show everyone</button>`;
+    }
+  }
+  if (m && scroll) {
+    const first = $('.cell.sp1, .cell.sp2', main) || $('.dchip.sp', main);
+    const r = first?.getBoundingClientRect();
+    if (r && (r.top < 80 || r.bottom > innerHeight - 140)) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 }
 function whenHTML() {
   const top = rankSlots()[0]?.key;
@@ -1211,7 +1278,7 @@ function respondHTML(mine) {
 }
 function dockHTML() {
   const done = me()?.done && !dirty;
-  return `<div class="dock-row"><button class="btn undo" data-act="undo" aria-label="Undo" ${undoStack.length ? '' : 'hidden'}>↩︎ Undo</button>
+  return `<div class="spot-bar" id="spotBar" hidden></div><div class="dock-row"><button class="btn undo" data-act="undo" aria-label="Undo" ${undoStack.length ? '' : 'hidden'}>↩︎ Undo</button>
     <button class="btn big done ${done ? 'saved' : ''}" data-act="done">${done ? 'Saved ✓' : 'Done 👊'}</button></div>`;
 }
 function nextState(s) { return s === 0 ? 1 : s === 1 ? 2 : 0; }
@@ -1222,8 +1289,10 @@ function updateCellEl(el) {
   el.classList.add('s' + st);
   el.classList.toggle('hot', h > 0.55);
   el.style.setProperty('--h', h.toFixed(3));
-  let em = el.querySelector('em');
-  if (t.free.length) { if (!em) { em = document.createElement('em'); el.append(em); } em.textContent = t.free.length; } else em?.remove();
+  el.querySelector('.fc')?.remove();
+  const f = facesHTML(t, facesMax(el));
+  if (f) el.insertAdjacentHTML('beforeend', f);
+  el.classList.toggle('has-f', !!f);
   pop(el);
 }
 function setSlot(k, st) {
@@ -1254,6 +1323,7 @@ function bindGrid() {
   area.onpointerdown = (e) => {
     const c = e.target.closest('.cell');
     if (!c || c.disabled || e.button > 0) return;
+    if (spot) { spot = null; applySpot(); painting = null; buzz(4); return; }
     if (performance.now() - lastScroll < 250) { painting = null; return; } // this touch just stops a glide
     painting = { k: c.dataset.k, on: false, st: 0, done: new Set(), x: e.clientX, y: e.clientY };
     painting.timer = setTimeout(() => { if (painting && !painting.on) start(); }, 300);
@@ -1303,7 +1373,7 @@ function slotsChanged() {
   const u = $('.undo'); if (u) u.hidden = !undoStack.length;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(function later() { if (painting) saveTimer = setTimeout(later, 500); else saveSlots(false); }, 1200);
-  setTimeout(() => { $('#pin').innerHTML = pinHTML(); }, 0);
+  setTimeout(() => { $('#pin').innerHTML = pinHTML(); applySpot(); }, 0);
 }
 async function saveSlots(markDone) {
   clearTimeout(saveTimer);
@@ -1718,8 +1788,10 @@ async function openCard() {
 // ---------- events ----------
 function bindPlanEvents() {
   app.onclick = async (e) => {
-    const t = e.target.closest('[data-tab],[data-act],[data-day]');
+    const t = e.target.closest('[data-tab],[data-act],[data-day],[data-spot]');
     if (!t) return;
+    if (t.dataset.spot) { spot = spot === t.dataset.spot ? null : t.dataset.spot; buzz(6); applySpot(true); return; }
+    if (t.dataset.act === 'unspot') { spot = null; applySpot(); return; }
     if (t.dataset.tab) { tab = t.dataset.tab; renderPlan(); window.scrollTo({ top: 0 }); return; }
     if (t.dataset.day) { hourDay = t.dataset.day; renderPlan(); return; }
     const a = t.dataset.act, id = t.dataset.id;

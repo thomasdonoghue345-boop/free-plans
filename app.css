@@ -493,3 +493,52 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .bd-badge i { font-style: normal; font-size: 26px; line-height: 1.1; }
 .bd-badge small { font-size: 11px; font-weight: 800; color: var(--ac); text-align: center; line-height: 1.15; }
 .bd-note { text-align: center; margin: 0; }
+
+/* ---- Calendar faces: who picked each slot ---- */
+.fc { position: absolute; left: 0; right: 0; bottom: 4px; display: flex; justify-content: center; padding-left: 4px; pointer-events: none; }
+.fc .f { --s: 16px; width: var(--s); height: var(--s); margin-left: -4px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 8.5px; font-weight: 900; line-height: 1; color: #000; background: hsl(var(--hu) 75% 62%) center / cover; box-shadow: 0 0 0 1.5px #0a0a0c; }
+.fc .f.mb { opacity: .5; }
+.fc .f.more { background: #2a2a30; color: var(--ink); font-size: 8px; letter-spacing: -.3px; }
+.cell.hot .fc .f { box-shadow: 0 0 0 1.5px rgba(0,0,0,.55); }
+.cell.has-f .mk { transform: translateY(-7px); font-size: 17px; }
+.grid.parts .cell.has-f { min-height: 54px; }
+.hrow .fc { left: auto; right: 10px; top: 50%; bottom: auto; transform: translateY(-50%); }
+.hrow .fc .f { --s: 20px; font-size: 10px; margin-left: -5px; }
+.hrow .cell.has-f .mk { transform: none; font-size: 20px; }
+.grid2 .fc { position: static; grid-column: 2; grid-row: 1; justify-content: flex-end; }
+.grid2 .cell.has-f .mk { transform: none; }
+@media (max-width: 360px) { .fc .f { --s: 14px; font-size: 7.5px; margin-left: -3.5px; } .grid.parts .cell.has-f { min-height: 50px; } .cell.has-f .mk { font-size: 15px; transform: translateY(-7px); } }
+
+/* ---- Spotlight one person's picks ---- */
+#main.spotting .cell:not(.sp1):not(.sp2) { opacity: .22; }
+#main.spotting .cell.sp1 { box-shadow: inset 0 0 0 3px hsl(var(--sph) 80% 62%), 0 0 16px hsla(var(--sph), 80%, 62%, .45); }
+#main.spotting .cell.sp2 { box-shadow: inset 0 0 0 2px hsla(var(--sph), 80%, 62%, .7); border-style: dashed; }
+#main.spotting .dchip.sp { box-shadow: inset 0 0 0 2.5px hsl(var(--sph) 80% 62%); }
+.spot-bar { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 8px 8px 8px 10px; border-radius: 16px; background: rgba(20,20,24,.94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid hsla(var(--sph), 80%, 62%, .55); animation: pop .25s ease-out; }
+.spot-bar[hidden] { display: none; }
+.spot-bar > span:not(.av) { flex: 1; min-width: 0; display: grid; line-height: 1.2; }
+.spot-bar b { font-size: 14px; font-weight: 800; } .spot-bar small { font-size: 12px; color: var(--mut); }
+
+/* ---- Overview: who's free at the best time + the squad row ---- */
+.ov-who { color: var(--ink) !important; font-weight: 600; }
+.ov-who span { color: var(--mut); font-weight: 500; }
+.ov-squad { display: grid; gap: 8px; padding-bottom: 10px; }
+.sq-top { display: flex; align-items: center; gap: 10px; }
+.sq-top .ov-m b { font-size: 14px; }
+.sq-top .ov-m small { font-size: 12px; }
+.sq-list { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 2px 12px; -webkit-overflow-scrolling: touch; }
+.sq-list::-webkit-scrollbar { display: none; }
+.sq-p { flex: none; width: 54px; display: grid; justify-items: center; gap: 1px; padding: 4px 0 5px; border-radius: 14px; color: inherit; transition: background .2s; }
+.sq-p b { font-size: 11.5px; font-weight: 800; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sq-p small { font-size: 10px; color: var(--mut); white-space: nowrap; }
+.sq-av { position: relative; margin-bottom: 2px; }
+.sq-av .av { --s: 34px; animation: none; }
+.sq-av i { position: absolute; right: -5px; bottom: -3px; font-style: normal; font-size: 12px; line-height: 1; filter: drop-shadow(0 0 1.5px #000); }
+.sq-wait .av, .sq-ghost .av { opacity: .55; }
+.sq-out .av { opacity: .4; filter: grayscale(1); }
+.sq-out b, .sq-ghost b { color: var(--mut); }
+body.has-dock.spotting .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 150px); }
+.av.ghost { background: transparent !important; color: var(--mut); box-shadow: inset 0 0 0 1.5px #3a3a40; }
+button.sq-p:active { transform: scale(.94); }
+.sq-p.on { background: rgba(255,255,255,.08); }
+.sq-p.on .av { box-shadow: 0 0 0 2px #000, 0 0 0 4px hsl(var(--hu) 80% 62%); }
