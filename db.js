@@ -113,7 +113,7 @@ async function supabaseBackend(cfg) {
     async crewStats(crewId) {
       need();
       const [plans, people] = await Promise.all([
-        sb.from('plans').select('id, creator, created_at, end_date, locked, members(user_id, done, declined), ideas(user_id)')
+        sb.from('plans').select('id, creator, created_at, end_date, locked, members(user_id, done, declined)')
           .eq('crew_id', crewId).order('created_at', { ascending: false }).limit(60).then(ok),
         crewPeople(crewId),
       ]);
@@ -245,21 +245,21 @@ async function supabaseBackend(cfg) {
       const plan = ok(await sb.from('plans').select('*').eq('id', id).maybeSingle());
       if (!plan) return null; // not there, or not in your crews
       const q = (t, sel = '*') => sb.from(t).select(sel).eq('plan_id', id);
-      const [[members, slots, ideas, votes, comments, reactions, crew], people, alerts] = await Promise.all([
-        Promise.all([q('members'), q('custom_slots'), q('ideas'), q('votes'), q('comments'), q('reactions'),
+      const [[members, slots, crew], people, alerts] = await Promise.all([
+        Promise.all([q('members'), q('custom_slots'),
           sb.from('crews').select('id, name, created_by').eq('id', plan.crew_id).maybeSingle()]).then((rs) => rs.map(ok)),
         crewPeople(plan.crew_id),
         alertsOn(plan.crew_id).catch(() => null),
       ]);
       return {
-        plan, slots, ideas, votes, comments, reactions, alerts,
+        plan, slots, alerts, ideas: [], votes: [], comments: [], reactions: [],
         crew: { ...crew, role: people.find((p) => p.id === cur.id)?.role || null },
         members: everyone(id, people, members),
       };
     },
     watch(id, cb) {
       const ch = sb.channel(`plan-${id}`);
-      for (const t of ['members', 'custom_slots', 'ideas', 'votes', 'comments', 'reactions']) {
+      for (const t of ['members', 'custom_slots']) {
         ch.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: `plan_id=eq.${id}` }, cb);
       }
       ch.on('postgres_changes', { event: '*', schema: 'public', table: 'plans', filter: `id=eq.${id}` }, cb);

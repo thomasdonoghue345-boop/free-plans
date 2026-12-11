@@ -203,7 +203,7 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .done.saved { background: var(--card2); color: var(--ink); box-shadow: none; border: 1px solid var(--line); }
 
 /* tabs */
-.tabs { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(3, 1fr); height: calc(var(--tabh) + var(--safe-b)); padding-bottom: var(--safe-b); background: rgba(10,10,12,.92); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-top: 1px solid #1c1c20; }
+.tabs { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: calc(var(--tabh) + var(--safe-b)); padding-bottom: var(--safe-b); background: rgba(10,10,12,.92); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-top: 1px solid #1c1c20; }
 .tabs button { position: relative; display: grid; place-content: center; justify-items: center; gap: 1px; font-size: 12px; font-weight: 700; color: var(--mut); transition: color .2s; }
 .tabs button span { font-size: 22px; line-height: 1.1; filter: grayscale(1) opacity(.6); transition: filter .2s, transform .2s cubic-bezier(.3,1.7,.5,1); }
 .tabs button.on { color: var(--ink); }
