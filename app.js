@@ -455,7 +455,8 @@ async function loadNear(cat, pl) {
   } catch (e) {
     console.error(e);
     if (my !== discTok || !$('#dcBody')) return;
-    $('#dcBody').innerHTML = '<div class="dc-empty"><div>📡</div><p>Couldn’t load places right now</p><button class="chip" data-dact="retry">Try again</button></div>';
+    const why = String(e?.message || '').split(':')[1] || '';
+    $('#dcBody').innerHTML = `<div class="dc-empty"><div>📡</div><p>Couldn’t load places right now${why === 'slow' || why === 'busy' || why === '429' || why === '504' ? ' — the map server is busy' : why === 'net' ? ' — check your signal' : ''}</p><button class="chip" data-dact="retry">Try again</button>${why ? `<small class="muted">code ${esc(why)}</small>` : ''}</div>`;
   }
 }
 function drawNear() {

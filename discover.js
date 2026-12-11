@@ -109,7 +109,8 @@ const OSM = {
     'nwr["historic"~"^(castle|fort|ruins)$"]["name"]["wikidata"]',
   ] },
 };
-const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+// Free public OpenStreetMap servers. If one is busy or slow, try the next.
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 export const CATS = [['missions', '🎯 Missions'], ['drives', '🚗 Epic drives'], ['spots', '🏞️ Sick spots'], ['fun', '🎳 Fun stuff'], ['food', '🍔 Food'], ['cafe', '☕ Cafés'], ['pub', '🍻 Pubs']];
 
 const cap = (s) => String(s || '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
@@ -163,16 +164,20 @@ export async function nearby(cat, pl) {
   try { const c = JSON.parse(localStorage.getItem(key) || 'null'); if (c && Date.now() - c.t < keep) return c.list; } catch {}
   const c = OSM[cat];
   const body = `[out:json][timeout:25];(${c.q.map((q) => `${q}(around:${c.R},${pl.lat},${pl.lon});`).join('')});out tags center 400;`;
-  let els = null;
+  let els = null, why = '';
   for (const url of ENDPOINTS) {
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 30000);
     try {
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(body), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      if (!r.ok) continue;
-      els = (await r.json()).elements || [];
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(body), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ac.signal });
+      if (!r.ok) { why = String(r.status); continue; }
+      const j = await r.json();
+      // A busy server can answer "OK" with no places and a note saying it gave up: try the next one.
+      if (!j.elements?.length && /error|timed out|out of memory|too busy/i.test(j.remark || '')) { why = 'busy'; continue; }
+      els = j.elements || [];
       break;
-    } catch {}
+    } catch (e) { why = e?.name === 'AbortError' ? 'slow' : 'net'; } finally { clearTimeout(timer); }
   }
-  if (!els) throw new Error('places-down');
+  if (!els) throw new Error('places-down:' + why);
   const seen = new Map();
   for (const e of els) {
     const t = e.tags || {}, lat = e.lat ?? e.center?.lat, lon = e.lon ?? e.center?.lon;
@@ -187,7 +192,8 @@ export async function nearby(cat, pl) {
   }
   let list = [...seen.values()];
   list = cat === 'spots' ? list.sort((a, b) => b.score - a.score || a.d - b.d).slice(0, 120) : list.sort((a, b) => a.d - b.d).slice(0, 60);
-  try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), list })); } catch {}
+  // Only remember real answers, so one bad moment doesn't stick for days.
+  if (list.length) try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), list })); } catch {}
   return list;
 }
 export const mapUrl = (it, near) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${it.name}${it.town ? `, ${it.town}` : near ? `, ${near}` : ''}`)}`;
