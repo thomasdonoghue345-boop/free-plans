@@ -330,7 +330,7 @@ async function renderHome() {
     if (a === 'invite') openInvite();
     if (a === 'newCrew') openNewCrew();
     if (a === 'joinCode') openJoinCode();
-    if (a === 'alertsOn') { if (await alertsOn()) fillAlerts(); }
+    if (a === 'alertsOn') { if (await alertsOn()) { fillAlerts(); fillCrew(); } }
     if (a === 'alertsHow') openAlertsHow(e.target.closest('[data-st]')?.dataset.st);
     if (a === 'alertsX') { ls.set('alertsX', 1); $('#alerts').innerHTML = ''; }
     if (a === 'dumpX') { ls.set('picsX_' + e.target.closest('[data-id]').dataset.id, 1); $('#dump').innerHTML = ''; }
@@ -537,11 +537,13 @@ async function fillCrew() {
   if (!box) return;
   if (!CREW) { box.innerHTML = ''; return; }
   try {
-    const people = await B.people(CREW.id);
+    const [people, on] = await Promise.all([B.people(CREW.id), B.alertsOn(CREW.id).catch(() => null)]);
     if (!$('#crew') || !people.length) return;
+    const off = (id) => Array.isArray(on) && !on.includes(id);
     people.sort((a, b) => (b.id === ME.id) - (a.id === ME.id) || a.name.localeCompare(b.name));
     box.innerHTML = `<div class="sec-row"><h2 class="sec">In the crew · ${people.length}</h2><button class="chip sm" data-act="board">🏆 Flake board</button></div><div class="crew">${people.map((u, i) =>
-      `<span class="crew-p">${av({ user_id: u.id, name: u.name }, i)}<small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>`;
+      `<span class="crew-p"><span class="av-w">${av({ user_id: u.id, name: u.name }, i)}${off(u.id) ? '<em class="mute" title="Alerts off">🔕</em>' : ''}</span><small>${esc(u.id === ME.id ? 'You' : u.name.split(' ')[0])}</small></span>`).join('')}</div>
+      ${Array.isArray(on) && people.some((u) => off(u.id)) ? '<p class="muted small crew-k">🔕 = alerts off, so nudges won’t reach them</p>' : ''}`;
   } catch (e) { console.error(e); }
 }
 async function openCrewSheet() {
@@ -709,7 +711,7 @@ function b64u(s) {
   return Uint8Array.from(b, (c) => c.charCodeAt(0));
 }
 async function alertsOn() {
-  if (demo) { ls.set('demoAlerts', 1); toast('Nudge alerts on 🔔'); return true; }
+  if (demo) { ls.set('demoAlerts', 1); await B.savePush({}).catch(() => {}); toast('Alerts on 🔔'); return true; }
   try {
     const perm = await Notification.requestPermission(); // first, while it still counts as a tap (iPhone)
     if (perm !== 'granted') { toast(perm === 'denied' ? 'Alerts are blocked — allow them in Settings' : 'No worries'); return false; }
@@ -718,11 +720,11 @@ async function alertsOn() {
     const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID) });
     await B.savePush(sub.toJSON());
     sessionStorage.setItem('freePush', ME.id);
-    toast('Nudge alerts on 🔔'); buzz(12); return true;
+    toast('Alerts on 🔔'); buzz(12); return true;
   } catch (e) { console.error(e); toast(e?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t turn alerts on — try again'); return false; }
 }
 async function alertsOff() {
-  if (demo) { ls.set('demoAlerts', 0); return; }
+  if (demo) { ls.set('demoAlerts', 0); await B.dropPush('').catch(() => {}); return; }
   try {
     const sub = pushOK() ? await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null;
     if (sub) { await B.dropPush(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
@@ -742,22 +744,22 @@ async function fillAlerts() {
   const st = await alertStatus();
   if (!$('#alerts')) return;
   if (ls.get('alertsX') || !['off', 'add-home', 'open-safari', 'open-browser'].includes(st)) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when you’re nudged</b><small>Only when a mate nudges you to answer. Nothing else.</small></span>
+  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when it matters</b><small>When a mate nudges you, and the night before a plan. Nothing else.</small></span>
     ${st === 'off' ? '<button class="chip acc" data-act="alertsOn">Turn on</button>' : `<button class="chip acc" data-act="alertsHow" data-st="${st}">How?</button>`}
     <button class="ac-x" data-act="alertsX" aria-label="Hide">✕</button></div>`;
 }
 async function fillAlertRow(box) {
   if (!box) return;
   const st = await alertStatus();
-  const txt = { on: 'On — you’ll get a ping when nudged', off: 'Off', denied: 'Blocked in your phone’s settings', unsupported: 'This browser can’t do alerts' }[st] || 'Needs one quick step';
-  box.innerHTML = `<span class="ar-m"><b>🔔 Nudge alerts</b><small>${txt}</small></span>
+  const txt = { on: 'On — nudges + the night before a plan', off: 'Off', denied: 'Blocked in your phone’s settings', unsupported: 'This browser can’t do alerts' }[st] || 'Needs one quick step';
+  box.innerHTML = `<span class="ar-m"><b>🔔 Alerts</b><small>${txt}</small></span>
     ${st === 'on' ? '<button class="chip" data-al="off">Turn off</button>' : st === 'off' ? '<button class="chip acc" data-al="on">Turn on</button>' : st === 'unsupported' ? '' : `<button class="chip acc" data-al="how">How?</button>`}`;
   const b = $('[data-al]', box);
   if (b) b.onclick = async () => {
     if (b.dataset.al === 'on') await alertsOn();
-    else if (b.dataset.al === 'off') { await alertsOff(); toast('Nudge alerts off'); }
+    else if (b.dataset.al === 'off') { await alertsOff(); toast('Alerts off'); }
     else openAlertsHow(st);
-    fillAlertRow(box); fillAlerts();
+    fillAlertRow(box); fillAlerts(); fillCrew();
   };
 }
 function openAlertsHow(st) {
@@ -769,8 +771,8 @@ function openAlertsHow(st) {
     'old-ios': ['Update your iPhone: Settings → General → Software Update', 'Then come back and tap <b>Turn on</b>'],
     denied: ['Open your phone’s <b>Settings</b>', 'Find FREE? (or your browser) → <b>Notifications</b> → allow', 'Come back and tap <b>Turn on</b>'],
   }[st] || ['This browser can’t do alerts — try Safari on iPhone or Chrome on Android'];
-  openSheet(`<div class="center-s"><div class="join-emo">🔔</div><h2 class="sheet-h">Get nudge alerts</h2>
-    <p class="muted">You only get one when a mate nudges you to answer a plan.</p>
+  openSheet(`<div class="center-s"><div class="join-emo">🔔</div><h2 class="sheet-h">Get alerts</h2>
+    <p class="muted">Only when a mate nudges you, and the night before a plan.</p>
     <ol class="steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol><button class="btn big" data-act="close">Got it</button></div>`);
 }
 const fewNames = (a) => (a.length <= 4 ? a.join(', ') : `${a.slice(0, 3).join(', ')} +${a.length - 3}`);
@@ -1096,6 +1098,7 @@ async function reload() {
 function applyData(d, first = false) {
   const wasLocked = P?.plan.locked?.locked_at;
   P = d;
+  P.alerts = Array.isArray(d.alerts) ? new Set(d.alerts) : null;
   if (first && P.crew?.id) ls.set('crew', P.crew.id);
   const mine = P.members.find((m) => m.user_id === ME.id);
   if (first || (!dirty && !painting)) mySlots = { ...(mine?.slots || {}) };
@@ -1173,6 +1176,11 @@ function votesFor(ideaId) {
 }
 const rankIdeas = () => P.ideas.map((i) => ({ ...i, v: votesFor(i.id) }))
   .sort((a, b) => b.v.score - a.v.score || a.created_at.localeCompare(b.created_at));
+// 🔕 = we know they haven't got alerts on (nothing shown if we can't tell).
+const noAlerts = (uid) => !!P?.alerts && !String(uid).startsWith('x') && !P.alerts.has(uid);
+const muteTag = (uid) => (noAlerts(uid) ? '<em class="mute" title="Alerts off">🔕</em>' : '');
+const nudged = new Map(); // planId|userId -> when you nudged them (this visit)
+const wasNudged = (uid) => Date.now() - (nudged.get(planId + '|' + uid) || 0) < 3 * 3600e3;
 function waitingOn() {
   const waiting = P.members.filter((m) => !m.done && !m.declined && m.user_id !== ME.id);
   const joined = new Set(P.members.map((m) => m.name.trim().split(/\s+/)[0].toLowerCase()));
@@ -1303,14 +1311,17 @@ function ovSquadHTML(w, out, locked) {
   const person = (m, st) => {
     const first = m.user_id === ME?.id ? 'You' : m.name.trim().split(/\s+/)[0];
     const n = picks(m);
-    const sub = st === 'in' ? `${n} pick${n === 1 ? '' : 's'}` : st === 'wait' ? 'waiting' : st === 'out' ? 'can’t' : 'not on yet';
+    const canNudge = st === 'wait' && !m.ghost && m.user_id !== ME?.id && !locked;
+    const sub = st === 'in' ? `${n} pick${n === 1 ? '' : 's'}` : canNudge ? (wasNudged(m.user_id) ? 'nudged ✓' : 'tap to nudge') : st === 'wait' ? 'waiting' : st === 'out' ? 'can’t' : 'not on yet';
     const badge = st === 'in' ? '✅' : st === 'wait' ? '⏳' : st === 'out' ? '❌' : '👻';
-    const inner = `<span class="sq-av">${m.ghost ? `<span class="av sm ghost">${esc(initials(m.name))}</span>` : av(m, 0, 'sm')}<i>${badge}</i></span><b>${esc(first)}</b><small>${sub}</small>`;
-    return m.ghost ? `<span class="sq-p sq-${st}">${inner}</span>` : `<button class="sq-p sq-${st} ${spot === m.user_id ? 'on' : ''}" data-spot="${esc(m.user_id)}" aria-label="Show ${esc(first)}’s picks">${inner}</button>`;
+    const inner = `<span class="sq-av">${m.ghost ? `<span class="av sm ghost">${esc(initials(m.name))}</span>` : av(m, 0, 'sm')}<i>${badge}</i>${m.ghost ? '' : muteTag(m.user_id)}</span><b>${esc(first)}</b><small>${sub}</small>`;
+    if (m.ghost) return `<span class="sq-p sq-${st}">${inner}</span>`;
+    if (canNudge) return `<button class="sq-p sq-${st} sq-nudge" data-act="nudge1" data-u="${esc(m.user_id)}" aria-label="Nudge ${esc(first)}">${inner}</button>`;
+    return `<button class="sq-p sq-${st} ${spot === m.user_id ? 'on' : ''}" data-spot="${esc(m.user_id)}" aria-label="Show ${esc(first)}’s picks">${inner}</button>`;
   };
   const answered = ans.length, total = P.members.length + ghosts.length;
   const head = w.length ? `${answered} of ${total} answered` : meWaiting.length ? 'Everyone else has answered' : 'Everyone’s answered ✅';
-  return `<div class="ov-row ov-squad"><div class="sq-top"><span class="ov-m"><b>👥 ${head}</b>${locked ? '' : '<small>Tap a face to see their picks</small>'}</span>${w.length ? `<button class="chip" data-act="nudge">Nudge ${w.length}</button>` : ''}</div>
+  return `<div class="ov-row ov-squad"><div class="sq-top"><span class="ov-m"><b>👥 ${head}</b>${locked ? '' : `<small>${wait.length ? 'Tap a face for picks · ⏳ to nudge' : 'Tap a face to see their picks'}</small>`}</span>${w.length ? `<button class="chip" data-act="nudge">Nudge ${w.length}</button>` : ''}</div>
     <div class="sq-list">${[...ans.map((m) => person(m, 'in')), ...meWaiting.map((m) => person(m, 'wait')), ...wait.map((m) => person(m, 'wait')), ...out.map((m) => person(m, 'out')), ...ghosts.map((m) => person(m, 'ghost'))].join('')}</div></div>`;
 }
 
@@ -1716,8 +1727,8 @@ function squadHTML() {
   const rows = [...P.members].sort((a, b) => (b.user_id === P.plan.creator) - (a.user_id === P.plan.creator) || rk(a) - rk(b) || a.name.localeCompare(b.name));
   const ghosts = (P.plan.expected || []);
   return `<div class="sec">Squad · ${P.members.length} <span class="sq-c">✅ ${nIn} · ⏳ ${P.members.length - nIn - nOut} · ❌ ${nOut}</span></div><div class="squad">
-    ${rows.map((m, i) => `<div class="mrow ${m.declined ? 'out' : ''}" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : m.declined ? '<small>Can’t make it</small>' : ''}</span>
-      <span class="m-st">${m.declined ? '❌' : m.done ? '✅' : '⏳'}</span>
+    ${rows.map((m, i) => `<div class="mrow ${m.declined ? 'out' : ''}" style="--i:${i}">${av(m)}<span class="m-main"><b>${esc(m.name)}${m.user_id === ME.id ? ' <small>(you)</small>' : ''}${m.user_id === P.plan.creator ? ' <small>👑</small>' : ''}${noAlerts(m.user_id) ? ' <small class="mute-s" title="Alerts off">🔕</small>' : ''}</b>${m.note ? `<small>${esc(m.note)}</small>` : m.declined ? '<small>Can’t make it</small>' : ''}</span>
+      ${!m.done && !m.declined && m.user_id !== ME.id && !P.plan.locked ? `<button class="chip sm" data-act="nudge1" data-u="${esc(m.user_id)}" ${wasNudged(m.user_id) ? 'disabled' : ''}>${wasNudged(m.user_id) ? 'Nudged ✓' : 'Nudge'}</button>` : `<span class="m-st">${m.declined ? '❌' : m.done ? '✅' : '⏳'}</span>`}
       ${isBoss() ? `<button class="star ${must.has(m.user_id) ? 'on' : ''}" data-act="star" data-u="${m.user_id}" aria-label="Must come">★</button>` : must.has(m.user_id) ? '<span class="star on">★</span>' : ''}</div>`).join('')}
     ${isBoss() ? `<div class="expect">${ghosts.map((n) => `<span class="tag">${esc(n)} <button data-act="unexpect" data-n="${esc(n)}" aria-label="Remove">✕</button></span>`).join('')}
       <form class="cm-form" id="expectForm"><input class="in" name="n" maxlength="20" placeholder="Add someone you’re waiting on" autocomplete="off"><button class="send" aria-label="Add">＋</button></form>
@@ -1792,6 +1803,7 @@ function lockedHTML() {
       <button class="btn ghost" data-act="copyMsg">💬 Copy message</button>
     </div>
     <a class="link small" href="${esc(gcal)}" rel="noopener">Using Google Calendar? Tap here</a>
+    ${+L.at > Date.now() ? '<p class="muted small lk-remind">⏰ Everyone with alerts on gets a reminder the night before</p>' : ''}
     ${isBoss() ? `<button class="link small dim" data-act="unlock">Unlock plan</button>` : ''}
   </div>` + extrasHTML() + squadHTML();
 }
@@ -1982,6 +1994,7 @@ function bindPlanEvents() {
       }
       else if (a === 'delc') { P.comments = P.comments.filter((c) => c.id !== t.dataset.c); renderPlan(); await B.deleteComment(t.dataset.c); }
       else if (a === 'nudge') doNudge(t);
+      else if (a === 'nudge1') doNudge(t, t.dataset.u);
       else if (a === 'star') {
         const u = t.dataset.u; const set = new Set(P.plan.must_come || []);
         set.has(u) ? set.delete(u) : set.add(u);
@@ -2261,21 +2274,27 @@ async function makeBoardCard(rows, crewName) {
 
 // Nudge everyone who hasn't answered: one tap sends the pings, a toast says how it went. No sheet.
 const nameList = (arr) => names(arr.map((n) => ({ name: n })));
-async function doNudge(btn) {
-  const w = waitingOn();
+async function doNudge(btn, who = null) {
+  const w = waitingOn().filter((m) => !who || m.user_id === who);
   if (!w.length || btn.disabled) return;
-  btn.disabled = true; btn.textContent = 'Nudging…';
+  const face = btn.querySelector('.sq-av') ? btn.querySelector('small') : null;
+  const label = face || btn, orig = label.textContent;
+  btn.disabled = true; label.textContent = face ? 'nudging…' : 'Nudging…';
   let r = null;
-  try { r = await B.nudge(planId); } catch (e) { console.error(e); }
-  if (!r) { btn.disabled = false; btn.textContent = 'Nudge 🔔'; toast('Couldn’t nudge — try again'); return; }
+  try { r = await B.nudge(planId, who); } catch (e) { console.error(e); }
+  if (!r) { btn.disabled = false; label.textContent = orig; toast('Couldn’t nudge — try again'); return; }
+  const first = (n) => String(n).trim().split(/\s+/)[0].toLowerCase();
+  const hit = new Set([...r.pushed, ...r.recent].map(first));
+  w.forEach((m) => { if (!m.ghost && hit.has(first(m.name))) nudged.set(planId + '|' + m.user_id, Date.now()); });
   const bits = [];
   if (r.pushed.length) bits.push(`🔔 Nudged ${nameList(r.pushed)}`);
-  if (r.nopush.length) bits.push(`🔕 ${nameList(r.nopush)} ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on`);
+  if (r.nopush.length) bits.push(`🔕 ${nameList(r.nopush)} ${r.nopush.length === 1 ? 'hasn’t' : 'haven’t'} got alerts on${who ? ' — message them' : ''}`);
   if (r.recent.length) bits.push(`⏳ ${nameList(r.recent)} already nudged`);
-  btn.textContent = r.pushed.length ? 'Nudged ✓' : 'Nudge 🔔';
-  btn.disabled = !!r.pushed.length;
-  if (r.pushed.length) buzz(12);
-  toast(bits.join(' · ') || 'Nudged ✓', bits.length > 1 ? 4000 : 2600);
+  const ok = r.pushed.length > 0;
+  label.textContent = ok ? (face ? 'nudged ✓' : 'Nudged ✓') : orig;
+  btn.disabled = ok && !face;
+  if (ok) buzz(12);
+  toast(bits.join(' · ') || 'Nudged ✓', bits.length > 1 || r.nopush.length ? 4000 : 2600);
 }
 function openAddSlot() {
   const today = londonToday();

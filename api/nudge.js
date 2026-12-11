@@ -1,9 +1,9 @@
 import webpush from 'web-push';
 import { CONFIG } from '../config.js';
 
-// POST /api/nudge {plan}  (Authorization: Bearer <the nudger's login token>)
-// The database decides who gets nudged (crew members who haven't answered, max one nudge per person
-// per plan every 3 hours) and returns their phones; this sends the alerts.
+// POST /api/nudge {plan, who?}  (Authorization: Bearer <the nudger's login token>)
+// The database decides who gets nudged (crew members who haven't answered, or just `who`, max one nudge
+// per person per plan every 3 hours) and returns their phones; this sends the alerts.
 const send = (res, code, body) => {
   res.statusCode = code;
   res.setHeader('Content-Type', 'application/json');
@@ -24,6 +24,7 @@ export default async function handler(req, res) {
   try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad-json' }); }
   const plan = String(body.plan || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
   const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const who = /^[0-9a-f-]{36}$/i.test(String(body.who || '')) ? String(body.who) : null;
   if (!plan || !token) return send(res, 400, { error: 'bad-request' });
   const priv = process.env.VAPID_PRIVATE_KEY, pub = CONFIG.VAPID_PUBLIC;
   if (!priv || !pub) return send(res, 503, { error: 'push-not-setup' });
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
     headers: { apikey: CONFIG.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(args),
   });
-  const r = await api('nudge', { plan });
+  const r = await api('nudge', who ? { plan, who } : { plan });
   const rows = await r.json().catch(() => null);
   if (!r.ok || !Array.isArray(rows)) return send(res, r.status === 401 ? 401 : 403, { error: rows?.message || 'not-allowed' });
 

@@ -592,3 +592,13 @@ button.sq-p:active { transform: scale(.94); }
 .dc-or { text-align: center; margin: 10px 0 6px; }
 @media (max-width: 360px) { .ms, .pc { gap: 10px; padding: 10px; } .ms-e, .pc-e { width: 34px; height: 34px; font-size: 22px; } }
 .pc-a a.chip { text-decoration: none; color: var(--ink); }
+
+/* 🔕 alerts off, per-person nudge, reminder line */
+.sq-av .mute { position: absolute; left: -4px; top: -4px; font-style: normal; font-size: 11px; line-height: 1; background: var(--bg, #000); border-radius: 999px; padding: 1px; }
+.sq-p.sq-nudge small { color: var(--ac); font-weight: 700; }
+.sq-p.sq-nudge:disabled { opacity: .7; }
+.mute-s { font-size: 12px; opacity: .85; }
+.crew-p .av-w { position: relative; display: inline-block; }
+.crew-p .mute { position: absolute; left: -3px; top: -3px; font-style: normal; font-size: 11px; line-height: 1; background: var(--bg, #000); border-radius: 999px; padding: 1px; }
+.lk-remind { margin: 2px 0 0; }
+.crew-k { margin: 8px 0 0; }

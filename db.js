@@ -55,6 +55,10 @@ async function supabaseBackend(cfg) {
   cur = await profile((await sb.auth.getSession()).data.session?.user);
 
   const need = () => { if (!cur) throw new Error('Not signed in'); };
+  const alertsOn = async (crewId) => {
+    const r = await sb.rpc('alerts_on', { c: crewId });
+    return r.error || !Array.isArray(r.data) ? null : r.data.map((x) => (typeof x === 'string' ? x : x?.alerts_on)).filter(Boolean);
+  };
   const crewPeople = async (crewId) => ok(await sb.from('crew_members').select('user_id, role, joined_at, profile:profiles(name)').eq('crew_id', crewId).order('joined_at'))
     .map((m) => ({ id: m.user_id, name: m.profile?.name || 'Someone', role: m.role, joined_at: m.joined_at }));
   const rpc = async (fn, args) => {
@@ -181,14 +185,16 @@ async function supabaseBackend(cfg) {
     // ---- nudge alerts ----
     async savePush(sub) { need(); await rpc('save_push', { ep: sub.endpoint, k256: sub.keys.p256dh, kauth: sub.keys.auth }); },
     async dropPush(ep) { await sb.rpc('drop_push', { ep }); },
-    async nudge(planId) {
+    async nudge(planId, who = null) {
       need();
       const token = (await sb.auth.getSession()).data.session?.access_token;
-      const r = await fetch('/api/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ plan: planId }) });
+      const r = await fetch('/api/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(who ? { plan: planId, who } : { plan: planId }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'nudge-failed');
       return j;
     },
+    // Who in the crew has alerts on (null = can't tell yet, e.g. before the database update).
+    alertsOn: (crewId) => alertsOn(crewId),
     async avatars() {
       const r = await sb.from('profiles').select('id, avatar').not('avatar', 'is', null);
       if (r.error) { if (/avatar/.test(r.error.message || '')) return []; throw r.error; } // before the database update
@@ -217,13 +223,14 @@ async function supabaseBackend(cfg) {
       const plan = ok(await sb.from('plans').select('*').eq('id', id).maybeSingle());
       if (!plan) return null; // not there, or not in your crews
       const q = (t, sel = '*') => sb.from(t).select(sel).eq('plan_id', id);
-      const [[members, slots, ideas, votes, comments, reactions, crew], people] = await Promise.all([
+      const [[members, slots, ideas, votes, comments, reactions, crew], people, alerts] = await Promise.all([
         Promise.all([q('members'), q('custom_slots'), q('ideas'), q('votes'), q('comments'), q('reactions'),
           sb.from('crews').select('id, name, created_by').eq('id', plan.crew_id).maybeSingle()]).then((rs) => rs.map(ok)),
         crewPeople(plan.crew_id),
+        alertsOn(plan.crew_id).catch(() => null),
       ]);
       return {
-        plan, slots, ideas, votes, comments, reactions,
+        plan, slots, ideas, votes, comments, reactions, alerts,
         crew: { ...crew, role: people.find((p) => p.id === cur.id)?.role || null },
         members: everyone(id, people, members),
       };
@@ -466,19 +473,22 @@ function demoBackend() {
     async leaveCrew(crewId) { need(); leave(crewId, cur.id); save(); },
     async resetCode(crewId) { need(); if (!isAdmin(crewId)) throw new Error('admins only'); const c = db.crews.find((x) => x.id === crewId); c.code = newCode(); save(); return c.code; },
     async deleteCrew(crewId) { need(); if (!isAdmin(crewId)) throw new Error('not-allowed'); dropCrew(crewId); save(); },
-    async savePush() {},
-    async dropPush() {},
-    async nudge(planId) {
+    async savePush() { need(); db.alerts = { ...(db.alerts || {}), [cur.id]: 1 }; save(); },
+    async dropPush() { if (!cur) return; db.alerts = { ...(db.alerts || {}) }; delete db.alerts[cur.id]; save(); },
+    async alertsOn(crewId) { return crewPeople(crewId).map((p) => p.id).filter((id) => db.alerts?.[id]); },
+    async nudge(planId, who = null) {
       need();
       const plan = db.plans.find((p) => p.id === planId);
       if (!plan || !inCrew(plan.crew_id)) throw new Error('not-in-crew');
       const answered = (u) => db.members.some((m) => m.plan_id === planId && m.user_id === u && (m.done || m.declined));
-      const waiting = crewPeople(plan.crew_id).filter((p) => p.id !== cur.id && !answered(p.id));
+      const waiting = crewPeople(plan.crew_id).filter((p) => p.id !== cur.id && !answered(p.id) && (!who || p.id === who));
       const recent = (u) => db.nudges.some((n) => n.plan_id === planId && n.to_user === u && Date.now() - n.at < 3 * 3600e3);
       const fresh = waiting.filter((p) => !recent(p.id));
       for (const p of fresh) db.nudges.push({ plan_id: planId, from_user: cur.id, to_user: p.id, at: Date.now() });
       save();
-      return { pushed: [], nopush: fresh.map((p) => p.name), recent: waiting.filter((p) => !fresh.includes(p)).map((p) => p.name) };
+      // demo: people with alerts on count as pinged
+      const on = (p) => !!db.alerts?.[p.id];
+      return { pushed: fresh.filter(on).map((p) => p.name), nopush: fresh.filter((p) => !on(p)).map((p) => p.name), recent: waiting.filter((p) => !fresh.includes(p)).map((p) => p.name) };
     },
     async avatars() { return Object.entries(db.avatars || {}).map(([id, avatar]) => ({ id, avatar })); },
     async setAvatar(avatar) { need(); db.avatars = { ...(db.avatars || {}) }; if (avatar) db.avatars[cur.id] = avatar; else delete db.avatars[cur.id]; save(); },
@@ -501,6 +511,7 @@ function demoBackend() {
         comments: f('comments'), reactions: f('reactions'),
         crew: { id: crew.id, name: crew.name, created_by: crew.created_by, role: isAdmin(crew.id) ? 'admin' : 'member' },
         members: everyone(id, crewPeople(plan.crew_id), f('members')),
+        alerts: crewPeople(plan.crew_id).map((p) => p.id).filter((u) => db.alerts?.[u]),
       };
     },
     watch(id, cb) { subs.add(cb); return () => subs.delete(cb); },

@@ -501,3 +501,77 @@ create policy "free photos add" on storage.objects for insert to authenticated
 drop policy if exists "free photos remove" on storage.objects;
 create policy "free photos remove" on storage.objects for delete to authenticated
   using (bucket_id = 'photos' and ((storage.foldername(name))[2] = auth.uid()::text or public.plan_boss((storage.foldername(name))[1])));
+
+-- ================= Nudge one person, who has alerts on, "happening tomorrow" alerts =================
+
+-- Nudge one person (who), or everyone who hasn't answered (who = null). Each person gets at most one
+-- nudge per plan every 3 hours (fresh = false means they were nudged recently). Returns where to send.
+drop function if exists public.nudge(text);
+create or replace function public.nudge(plan text, who uuid default null)
+returns table (uid uuid, uname text, fresh boolean, ep text, k256 text, kauth text, from_name text, plan_name text, plan_emoji text)
+language plpgsql security definer set search_path = '' as $$
+declare cid text; pname text; pemoji text; mname text;
+begin
+  select p.crew_id, p.name, p.emoji into cid, pname, pemoji from public.plans p where p.id = plan;
+  if cid is null or not public.in_crew(cid) then raise exception 'not-in-crew'; end if;
+  select pr.name into mname from public.profiles pr where pr.id = auth.uid();
+  return query
+  with waiting as (
+    select cm.user_id as w_id, pr.name as w_name,
+      not exists (select 1 from public.nudges n where n.plan_id = plan and n.to_user = cm.user_id and n.at > now() - interval '3 hours') as w_fresh
+    from public.crew_members cm join public.profiles pr on pr.id = cm.user_id
+    where cm.crew_id = cid and cm.user_id <> auth.uid() and (who is null or cm.user_id = who)
+      and not exists (select 1 from public.members m where m.plan_id = plan and m.user_id = cm.user_id and (m.done or m.declined))
+  ), logged as (
+    insert into public.nudges (plan_id, from_user, to_user) select plan, auth.uid(), w.w_id from waiting w where w.w_fresh returning to_user
+  )
+  select w.w_id, w.w_name, w.w_fresh, s.endpoint, s.p256dh, s.auth, mname, pname, pemoji
+  from waiting w left join public.push_subs s on s.user_id = w.w_id and w.w_fresh;
+end $$;
+revoke all on function public.nudge(text, uuid) from public, anon;
+grant execute on function public.nudge(text, uuid) to authenticated;
+
+-- Who in a crew has alerts on, so the app can show 🔕 next to the rest. Crew members only.
+create or replace function public.alerts_on(c text) returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select distinct s.user_id from public.push_subs s
+  join public.crew_members cm on cm.user_id = s.user_id and cm.crew_id = c
+  where public.in_crew(c);
+$$;
+revoke all on function public.alerts_on(text) from public, anon;
+grant execute on function public.alerts_on(text) to authenticated;
+
+-- "Happening tomorrow": once a day the server asks for plans locked for tomorrow (London time) and gets
+-- the phones of everyone in the crew, except people who said they can't make it. Each locked time is
+-- only ever sent once. Only the server knows the key (CRON_SECRET in Vercel); the database keeps
+-- just its fingerprint:  insert into public.app_keys values ('remind', '<sha256 hex of the key>');
+alter table public.plans add column if not exists reminded text;
+create table if not exists public.app_keys (name text primary key, hash text not null);
+alter table public.app_keys enable row level security;
+revoke all on public.app_keys from public, anon, authenticated;
+create or replace function public.due_reminders(key text, dry boolean default false)
+returns table (plan_id text, title text, emoji text, slot_when text, place text, ep text, k256 text, kauth text)
+language plpgsql security definer set search_path = '' as $$
+declare tmrw date := (now() at time zone 'Europe/London')::date + 1;
+begin
+  if key is null or not exists (select 1 from public.app_keys k where k.name = 'remind'
+      and k.hash = encode(sha256(convert_to(key, 'UTF8')), 'hex')) then
+    raise exception 'bad-key';
+  end if;
+  return query
+  with due as (
+    select p.id, p.crew_id, p.locked, p.place as pplace from public.plans p
+    where p.locked is not null and p.reminded is distinct from (p.locked->>'at')
+      and (to_timestamp((p.locked->>'at')::double precision / 1000) at time zone 'Europe/London')::date = tmrw
+  ), marked as (
+    update public.plans p set reminded = p.locked->>'at' from due where p.id = due.id and not dry returning p.id
+  )
+  select d.id, d.locked->>'title', d.locked->>'emoji', d.locked->>'when',
+    coalesce(nullif(d.locked->>'place', ''), d.pplace->>'name'), s.endpoint, s.p256dh, s.auth
+  from due d
+  join public.crew_members cm on cm.crew_id = d.crew_id
+  join public.push_subs s on s.user_id = cm.user_id
+  where not exists (select 1 from public.members m where m.plan_id = d.id and m.user_id = cm.user_id and m.declined);
+end $$;
+revoke all on function public.due_reminders(text, boolean) from public;
+grant execute on function public.due_reminders(text, boolean) to anon, authenticated;
