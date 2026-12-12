@@ -740,3 +740,14 @@ grant execute on function public.am_owner(), public.claim_owner(text), public.al
 drop policy if exists "free photos remove" on storage.objects;
 create policy "free photos remove" on storage.objects for delete to authenticated
   using (bucket_id = 'photos' and ((storage.foldername(name))[2] = auth.uid()::text or public.plan_boss((storage.foldername(name))[1]) or public.am_owner()));
+
+-- The app owner can put any account straight into a crew (no invite link needed).
+create or replace function public.owner_add_to_crew(who uuid, c text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.app_owner o where o.user_id = auth.uid()) then raise exception 'not-allowed'; end if;
+  if not exists (select 1 from public.crews cr where cr.id = c) or not exists (select 1 from public.profiles p where p.id = who) then raise exception 'not-found'; end if;
+  insert into public.crew_members (crew_id, user_id, role) values (c, who, 'member') on conflict do nothing;
+end $$;
+revoke all on function public.owner_add_to_crew(uuid, text) from public, anon;
+grant execute on function public.owner_add_to_crew(uuid, text) to authenticated;

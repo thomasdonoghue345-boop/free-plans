@@ -187,6 +187,7 @@ async function supabaseBackend(cfg) {
     async amOwner() { if (!cur) return false; try { return !!(await rpc('am_owner')); } catch { return false; } },
     async claimOwner(code) { need(); return !!(await rpc('claim_owner', { code })); },
     async allAccounts() { need(); return (await rpc('all_accounts')) || []; },
+    async ownerAddToCrew(crewId, userId) { need(); await rpc('owner_add_to_crew', { who: userId, c: crewId }); },
     async deleteAccount(id) {
       need();
       try { // their photo files first (the ones we can reach)
@@ -403,6 +404,11 @@ function demoBackend() {
         plans: db.plans.filter((p) => p.creator === u.id).length })).reverse());
     },
     async deleteAccount(id) { need(); if (!(db.owners || []).includes(cur.id) || id === cur.id) throw new Error('not-allowed'); wipe(id); save(); },
+    async ownerAddToCrew(crewId, userId) {
+      need(); if (!(db.owners || []).includes(cur.id)) throw new Error('not-allowed');
+      if (!db.crews.some((c) => c.id === crewId) || !db.profiles[userId]) throw new Error('not-found');
+      addToCrew(crewId, userId); save();
+    },
     async rename(name) { need(); db.profiles[cur.id] = name; cur = { ...cur, name }; save(); },
     async allPlans(crewId) {
       need();

@@ -640,6 +640,7 @@ async function openCrewSheet() {
     <div class="cs-top"><span class="cs-emo">👥</span><h2 class="sheet-h">${esc(CREW.name)}</h2><button class="icon sm" data-rename aria-label="Rename crew">✏️</button></div>
     <form class="form cs-rename" id="crewRename" hidden><input class="in" name="n" maxlength="40" value="${esc(CREW.name)}" aria-label="Crew name" autocomplete="off"><button class="btn">Save</button></form>
     <button class="btn big" data-invite>Invite mates 🔗</button>
+    ${own ? '<button class="btn ghost" data-addp>＋ Add someone who’s signed up</button>' : ''}
     <button class="btn ghost" data-board>🏆 Flake board</button>
     <div class="sec">In the crew · ${people.length}</div>
     <div class="cs-list">${people.map((p, i) => `<div class="mrow tap" data-pid="${esc(p.id)}" style="--i:${i}">${av({ user_id: p.id, name: p.name }, i)}
@@ -661,6 +662,7 @@ async function openCrewSheet() {
     };
     $('[data-invite]', s).onclick = then(() => openInvite());
     $('[data-board]', s).onclick = then(openBoard);
+    $('[data-addp]', s)?.addEventListener('click', then(openAccounts));
     $$('[data-man]', s).forEach((b) => { b.onclick = then(() => openManage(people.find((p) => p.id === b.dataset.man), openCrewSheet)); });
     $$('[data-pid]', s).forEach((r) => { r.onclick = (ev) => { if (ev.target.closest('[data-man]')) return; then(() => openPerson(people.find((p) => p.id === r.dataset.pid), openCrewSheet))(); }; });
     $('[data-reset]', s)?.addEventListener('click', async () => {
@@ -785,16 +787,35 @@ function confirmDeleteAccount(p, back) {
 }
 // Owner only: everyone who's signed up.
 async function openAccounts() {
-  let list;
-  try { list = await B.allAccounts(); } catch (er) { console.error(er); return toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t load accounts'); }
+  let list, inCrew = new Set();
+  try {
+    const [a, ppl] = await Promise.all([B.allAccounts(), CREW ? B.people(CREW.id) : []]);
+    list = a; inCrew = new Set(ppl.map((x) => x.id));
+  } catch (er) { console.error(er); return toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : 'Couldn’t load accounts'); }
+  // People not in your crew yet go first, so a new account is easy to find.
+  if (CREW) list.sort((a, b) => inCrew.has(a.id) - inCrew.has(b.id));
   const day = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   openSheet(`<div class="crew-s"><div class="cs-top"><span class="cs-emo">👑</span><h2 class="sheet-h">Accounts · ${list.length}</h2></div>
-    <p class="muted small">Everyone who’s signed up. Deleting someone removes them from every crew.</p>
+    <p class="muted small">Everyone who’s signed up.${CREW ? ` Tap ＋ Add to put someone straight into ${esc(CREW.name)}.` : ''} Deleting someone removes them from every crew.</p>
     <div class="cs-list">${list.map((u, i) => `<div class="mrow" style="--i:${Math.min(i, 12)}">${av({ user_id: u.id, name: u.name }, i)}
       <span class="m-main"><b>${esc(u.name || '?')}${u.id === ME.id ? ' <small>(you)</small>' : ''}</b><small>${u.crews ? `👥 ${esc(u.crews)}` : 'No crew'}${u.joined ? ` · joined ${esc(day(u.joined))}` : ''}</small></span>
+      ${CREW && !inCrew.has(u.id) ? `<button class="chip sm acc" data-add="${esc(u.id)}" aria-label="Add ${esc(u.name)} to ${esc(CREW.name)}">＋ Add</button>` : ''}
       ${u.id === ME.id ? '' : `<button class="icon sm" data-del="${esc(u.id)}" aria-label="Delete ${esc(u.name)}">🗑️</button>`}</div>`).join('')}</div>
     <button class="btn ghost" data-act="close">Done</button></div>`, (s, close) => {
     $$('[data-del]', s).forEach((b) => { b.onclick = () => { const u = list.find((x) => x.id === b.dataset.del); close(); setTimeout(() => confirmDeleteAccount(u, openAccounts), 230); }; });
+    $$('[data-add]', s).forEach((b) => {
+      b.onclick = async () => {
+        const u = list.find((x) => x.id === b.dataset.add); if (!u || b.disabled) return;
+        b.disabled = true; b.textContent = '…';
+        try {
+          await B.ownerAddToCrew(CREW.id, u.id);
+          b.textContent = 'Added ✓'; buzz(12); toast(`${firstName(u.name)}’s in ${CREW.name} 👊`, 3000); fillCrew(); fillPlans();
+        } catch (er) {
+          console.error(er); b.disabled = false; b.textContent = '＋ Add';
+          toast(er?.message === 'needs-db-update' ? 'Needs a quick database update first' : er?.message === 'not-allowed' ? 'Only the app owner can do that' : 'Didn’t work — try again');
+        }
+      };
+    });
   });
 }
 function openNewCrew() {
