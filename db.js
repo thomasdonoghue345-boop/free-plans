@@ -125,6 +125,13 @@ async function supabaseBackend(cfg) {
       if (r.error) throw (/photos/.test(r.error.message || '') ? new Error('needs-db-update') : r.error);
       return r.data;
     },
+    async photoCounts(planIds) { // how many pics each plan has (home list)
+      if (!planIds.length) return {};
+      const r = await sb.from('photos').select('plan_id').in('plan_id', planIds).limit(5000);
+      const m = {};
+      for (const x of r.data || []) m[x.plan_id] = (m[x.plan_id] || 0) + 1;
+      return m;
+    },
     async photoUrls(paths) { // private files: links that work for an hour
       if (!paths.length) return {};
       const { data, error } = await sb.storage.from('photos').createSignedUrls(paths, 3600);
@@ -448,6 +455,11 @@ function demoBackend() {
     async photos(planId) {
       if (!cur || !inCrew(crewOf(planId))) return [];
       return clone(db.photos.filter((p) => p.plan_id === planId).sort((a, b) => a.created_at.localeCompare(b.created_at)).map(({ data, ...p }) => p));
+    },
+    async photoCounts(planIds) {
+      const m = {};
+      for (const x of db.photos) if (planIds.includes(x.plan_id)) m[x.plan_id] = (m[x.plan_id] || 0) + 1;
+      return m;
     },
     async photoUrls(paths) {
       const by = new Map(db.photos.map((p) => [p.path, p.data]));

@@ -368,6 +368,8 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .outbar { margin: 0; }
 .pr-main small.pr-wait { font-size: 12px; color: #ffd23f; }
 .pr-main small.pr-out { font-size: 12px; color: #ff8a8a; }
+.pr-main small.pr-pics { font-size: 12px; color: var(--mut); }
+.pr-main small.pr-pics.has { color: var(--ac); }
 .ov { display: grid; margin: 4px 0 8px; border-radius: 20px; background: var(--card); border: 1px solid var(--line); overflow: hidden; }
 .ov-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; text-align: left; color: inherit; border-top: 1px solid var(--line); }
 .ov-row:first-child { border-top: 0; }
@@ -466,6 +468,8 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .pics-head p { margin: 0; }
 .pics-add { width: 100%; margin-top: 4px; cursor: pointer; }
 .pics-add.busy { opacity: .7; pointer-events: none; }
+.pics-all { width: 100%; }
+.pics-all:disabled { opacity: .7; }
 .pics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-radius: 18px; overflow: hidden; }
 .pic { aspect-ratio: 1; background: var(--card2); overflow: hidden; animation: slidein .35s both; animation-delay: calc(var(--i) * 30ms); }
 .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }

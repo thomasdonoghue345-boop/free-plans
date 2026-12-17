@@ -269,7 +269,7 @@ function leavePlan() {
   clearTimeout(saveTimer); undoStack.length = 0;
   // Unsaved taps belong to the plan being left — save them there, never into the next plan.
   if (dirty && planId && B) B.saveMe(planId, { slots: { ...mySlots } }).catch(() => {});
-  unwatch?.(); unwatch = null; picsUnwatch?.(); picsUnwatch = null; PICS = null; P = null; planId = null; dirty = false; mySlots = {};
+  unwatch?.(); unwatch = null; picsUnwatch?.(); picsUnwatch = null; PICS = null; SAVEALL = null; P = null; planId = null; dirty = false; mySlots = {};
   clearInterval(cdTimer); hourDay = null; tab = 'when'; spot = null;
 }
 
@@ -1004,12 +1004,14 @@ async function fillPlans(animate) {
     const today = londonToday();
     HOME_PLANS = { crew: CREW.id, plans };
     const ord = orderPlans(plans), up = ord.up, past = ord.past.slice(0, 8);
+    const picsT = (p) => (p.locked ? Date.now() > +p.locked.at - 3600e3 : p.end_date < today);
     const tag = { in: '<span class="pr-me st-in">In ✅</span>', out: '<span class="pr-me st-out">Out ❌</span>', waiting: '<span class="pr-me st-go">Your go 👀</span>' };
     const row = (p, i) => `
       <button class="plan-row ${animate ? '' : 'still'} ${p.end_date < today ? 'past' : ''}" data-plan="${esc(p.id)}" style="--i:${i};--pc:${ACCENTS[p.accent] || ACCENTS.volt}">
         <span class="pr-emo">${esc(p.emoji)}</span>
         <span class="pr-main"><b>${esc(p.name)}</b><small>${p.locked ? `🔒 ${esc(p.locked.when)}` : `${esc(fmtRange(p.start_date, p.end_date))}`}${p.repeat && p.end_date >= today ? ` · 🔁 ${esc(repeatLabel(p))}` : ''}${p.creator === ME.id ? '' : ` · by ${esc((p.creator_name || 'someone').split(' ')[0])}`}</small>
           <small class="pr-count">✅ ${p.yes} in · ⏳ ${p.waiting} waiting${p.no ? ` · ❌ ${p.no} out` : ''}</small>
+          ${picsT(p) ? `<small class="pr-pics" data-pc="${esc(p.id)}">📸 Photo dump</small>` : ''}
           ${p.end_date >= today && p.waitNames.length ? `<small class="pr-wait">Waiting on ${esc(fewNames(p.waitNames))}</small>` : ''}
           ${p.end_date >= today && p.outNames.length ? `<small class="pr-out">Can’t make it: ${esc(fewNames(p.outNames))}</small>` : ''}</span>
         ${p.end_date < today ? '' : tag[p.my]}<span class="pr-go">›</span></button>`;
@@ -1019,6 +1021,10 @@ async function fillPlans(animate) {
     if (dump) dump.innerHTML = due ? `<div class="alert-card dump-card"><button class="dc-go" data-plan="${esc(due.id)}"><span class="ac-ic">📸</span><span class="ac-m"><b>${esc(due.emoji)} ${esc(due.name)} ${esc(wasWhen(+due.locked.at))}</b><small>Drop your pics in the photo dump</small></span><span class="pr-go">›</span></button><button class="ac-x" data-act="dumpX" data-id="${esc(due.id)}" aria-label="Hide">✕</button></div>` : '';
     box.innerHTML = (up.length ? `<h2 class="sec">Plans</h2>${up.map(row).join('')}` : '')
       + (past.length ? `<h2 class="sec">Past</h2>${past.map((p, i) => row(p, i + up.length)).join('')}` : '');
+    const pcIds = [...up, ...past].filter(picsT).map((p) => p.id);
+    if (pcIds.length && B.photoCounts) B.photoCounts(pcIds).then((m) => {
+      for (const el of $$('[data-pc]', box)) { const n = m[el.dataset.pc] || 0; el.textContent = n ? `📸 ${n} pic${n > 1 ? 's' : ''} — tap to see & save` : '📸 Add your pics'; el.classList.toggle('has', n > 0); }
+    }).catch(() => {});
   } catch (e) { console.error(e); }
 }
 
@@ -1279,7 +1285,7 @@ async function openPlan(id) {
       return meta ? renderPlanGate(meta) : renderNotFound();
     }
     applyData(data, true);
-    if (tab === 'when' && P.plan.locked && planPast()) tab = 'pics';
+    if (tab === 'when' && planPast()) tab = 'pics';
     renderPlanShell();
     picsUnwatch?.();
     picsUnwatch = B.watchPhotos?.(id, () => { if (planId !== id) return; if (tab === 'pics') loadPics(true); else PICS = null; }) || null;
@@ -2105,6 +2111,7 @@ function bindPlanEvents() {
       else if (a === 'repeat') openRepeatSheet();
       else if (a === 'nextPlan') go(`/p/${P.plan.next_plan}`);
       else if (a === 'pic') openPic(id);
+      else if (a === 'picsAll') saveAllPics();
     } catch (er) { fail(er); reload(); }
   };
   app.onsubmit = async (e) => {
@@ -2159,8 +2166,9 @@ function picsHTML() {
   const up = UPL?.plan === planId ? UPL : null;
   const head = `<div class="pics-head"><div class="best-tag">📸 Photo dump</div>
     <h2>${list.length ? `${list.length} pic${list.length > 1 ? 's' : ''}` : 'No pics yet'}</h2>
-    <p class="muted">${list.length ? `From ${who} ${who > 1 ? 'people' : 'person'}. Only your crew can see them.` : 'Drop your pics from the day. Only your crew can see them.'}</p>
-    <label class="btn big pics-add ${up ? 'busy' : ''}">${up ? `Uploading ${up.done + 1 > up.n ? up.n : up.done + 1}/${up.n}…` : '＋ Add pics'}<input type="file" accept="image/*" multiple id="picIn" hidden ${up ? 'disabled' : ''}></label></div>`;
+    <p class="muted">${list.length ? `From ${who} ${who > 1 ? 'people' : 'person'}. Only your crew can see them. Tap one to save it, or save the lot.` : 'Drop your pics from the day. Only your crew can see them, and anyone can save them.'}</p>
+    <label class="btn big pics-add ${up ? 'busy' : ''}">${up ? `Uploading ${up.done + 1 > up.n ? up.n : up.done + 1}/${up.n}…` : '＋ Add pics'}<input type="file" accept="image/*" multiple id="picIn" hidden ${up ? 'disabled' : ''}></label>
+    ${pk?.list?.length ? `<button class="btn ghost pics-all" data-act="picsAll" ${SAVEALL?.plan === planId && SAVEALL.busy ? 'disabled' : ''}>${saveAllLabel(list.length)}</button>` : ''}</div>`;
   if (!pk?.list) return head + '<p class="pics-msg muted">Loading pics…</p>';
   if (pk.err === 'needs-db-update') return head + '<p class="pics-msg muted">Needs a quick database update first</p>';
   if (!list.length) return head + '<div class="pics-empty"><span>🖼️</span><p class="muted">Be the first. The group will thank you.</p></div>';
@@ -2217,7 +2225,7 @@ function openPic(id) {
     const show = () => {
       const p = list[i];
       $('#picBig', s).src = p.url;
-      if (!p.blob) p.blob = fetch(p.url).then((r) => r.blob()).catch(() => null);
+      getPicBlob(p);
       $('#picWho', s).innerHTML = `${av({ user_id: p.user_id, name: memberName(p.user_id) }, 0, 'xs')}<b>${esc(p.user_id === ME.id ? 'You' : memberName(p.user_id).split(' ')[0])}</b><small class="muted">${i + 1} / ${list.length}</small>`;
       del.hidden = !(p.user_id === ME.id || isBoss());
       del.textContent = 'Delete'; delete del.dataset.sure;
@@ -2230,7 +2238,13 @@ function openPic(id) {
     const view = $('.pic-view', s);
     view.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
     view.addEventListener('touchend', (e) => { if (x0 == null || list.length < 2) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 45) step(dx < 0 ? 1 : -1); });
-    $('[data-save]', s).onclick = async () => { const b = await list[i].blob; if (b) saveBlob(b, `${P.plan.name.replace(/[^\w]+/g, '-')}-${i + 1}.jpg`); else toast('Didn’t download — try again'); };
+    $('[data-save]', s).onclick = async () => {
+      const b = await getPicBlob(list[i]);
+      if (!b) return toast('Didn’t download — try again');
+      const r = await savePics([new File([b], picName(i), { type: 'image/jpeg' })]);
+      if (r === 'tap-again') toast('Tap Save again');
+      else if (r === 'downloaded') toast('Saved 📥');
+    };
     del.onclick = async () => {
       if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = 'Tap again to delete'; return; }
       const p = list[i];
@@ -2242,6 +2256,62 @@ function openPic(id) {
       } catch (e) { del.disabled = false; fail(e); }
     };
   });
+}
+
+// Saving pics. iPhone: the share sheet ("Save Images" puts them in the camera roll). Everything else: downloads.
+let SAVEALL = null; // { plan, n, got, busy, ready, files }
+const picName = (i) => `${(P?.plan.name || 'pics').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'pics'}-${i + 1}.jpg`;
+async function getPicBlob(p) {
+  if (!p.blob) p.blob = fetch(p.url).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+  const b = await p.blob;
+  if (!b) p.blob = null;
+  return b;
+}
+async function savePics(files) {
+  if (isIOS && navigator.canShare?.({ files })) {
+    try { await navigator.share({ files }); return 'shared'; }
+    catch (e) { if (e?.name === 'AbortError') return 'cancelled'; if (e?.name === 'NotAllowedError') return 'tap-again'; console.error(e); }
+  }
+  for (const [k, f] of files.entries()) {
+    const a = document.createElement('a'), u = URL.createObjectURL(f);
+    a.href = u; a.download = f.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60e3);
+    if (k < files.length - 1) await new Promise((r) => setTimeout(r, 400));
+  }
+  return 'downloaded';
+}
+function saveAllLabel(n) {
+  const s = SAVEALL?.plan === planId ? SAVEALL : null;
+  if (!s) return `📥 Save all ${n}`;
+  if (s.busy) return s.ready ? 'Saving…' : `Getting pics… ${s.got}/${s.n}`;
+  return `📥 Tap to save ${s.files.length} pics`;
+}
+function setSaveAllBtn() {
+  const b = $('[data-act="picsAll"]');
+  if (b) { b.textContent = saveAllLabel(PICS?.list?.length || 0); b.disabled = !!(SAVEALL?.plan === planId && SAVEALL.busy); }
+}
+async function saveAllPics() {
+  const pid = planId, list = (PICS?.plan === pid && PICS.list) || [];
+  if (!list.length || (SAVEALL?.plan === pid && SAVEALL.busy)) return;
+  let files = SAVEALL?.plan === pid && SAVEALL.ready && SAVEALL.n === list.length ? SAVEALL.files : null;
+  if (!files) {
+    SAVEALL = { plan: pid, n: list.length, got: 0, busy: true };
+    setSaveAllBtn();
+    const blobs = await Promise.all(list.map(async (p) => { const b = await getPicBlob(p); if (SAVEALL?.plan === pid) { SAVEALL.got++; setSaveAllBtn(); } return b; }));
+    if (planId !== pid) return;
+    files = blobs.map((b, i) => b && new File([b], picName(i), { type: 'image/jpeg' })).filter(Boolean);
+    if (!files.length) { SAVEALL = null; setSaveAllBtn(); return toast('Didn’t download — try again'); }
+  }
+  SAVEALL = { plan: pid, n: list.length, got: list.length, busy: true, ready: true, files };
+  setSaveAllBtn();
+  const r = await savePics(files);
+  if (planId !== pid) return;
+  // The phone only opens the share sheet straight after a tap; if fetching took too long, the next tap goes straight there.
+  SAVEALL = r === 'tap-again' ? { plan: pid, n: list.length, ready: true, files } : null;
+  setSaveAllBtn();
+  const miss = list.length - files.length;
+  if (r === 'downloaded') toast(`📥 Saving ${files.length} pic${files.length > 1 ? 's' : ''}${miss ? ` · ${miss} didn’t work` : ''}`);
+  else if (r === 'shared' && miss) toast(`${miss} pic${miss > 1 ? 's' : ''} didn’t download`);
 }
 
 // ---------- flake board ----------
