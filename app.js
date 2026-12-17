@@ -1419,6 +1419,7 @@ function renderPlanShell() {
       <button class="icon" data-act="home" aria-label="Your plans">‹</button>
       <div class="ph-t"><span class="ph-emo"></span><b class="ph-name"></b></div>
       <button class="chip acc" data-act="share">Invite</button>
+      <button class="icon sm ph-del" data-act="removePlan" aria-label="Cancel this plan" hidden>🗑️</button>
     </header>
     <div id="pin"></div>
     <main id="main"></main>
@@ -1437,6 +1438,7 @@ function renderPlan() {
   pendingRender = false;
   $('.ph-emo').textContent = P.plan.emoji;
   $('.ph-name').textContent = P.plan.name;
+  $('.ph-del').hidden = !isBoss();
   const showPics = picsOpen();
   if ((tab === 'pics' && !showPics) || !['when', 'plan', 'pics'].includes(tab)) tab = 'when';
   $('.tabs [data-tab="pics"]').hidden = !showPics;
@@ -1843,7 +1845,7 @@ function squadHTML() {
   </div>
   <button class="btn ghost" data-act="share">🔗 Share plan link</button>
   ${isCreator() ? '' : declineBtn()}
-  ${isBoss() ? `<button class="link del-plan" data-act="removePlan">Delete this plan${isCreator() ? '' : ' (admin)'}</button>` : ''}`;
+  ${isBoss() ? `<button class="link del-plan" data-act="removePlan">🗑️ Cancel this plan${isCreator() ? '' : ' (admin)'}</button>` : ''}`;
 }
 function declineBtn() {
   return me()?.declined ? '<button class="link" data-act="undecline">I can make it after all 👊</button>'
@@ -1865,16 +1867,16 @@ function openDeleteAccount() {
 function openRemovePlan() {
   const del = isBoss(), name = P.plan.name;
   openSheet(`<div class="center-s"><div class="join-emo">${del ? '🗑️' : '👋'}</div>
-    <h2 class="sheet-h">${del ? 'Delete' : 'Leave'} “${esc(name)}”?</h2>
-    <p class="muted">${del ? 'Gone for everyone: times, photos, the lot. Can’t undo.' : 'It moves off your plans. Tap a time on it to rejoin.'}</p>
-    <button class="btn big danger-solid" data-yes>${del ? 'Delete plan' : 'Leave plan'}</button>
+    <h2 class="sheet-h">${del ? 'Cancel' : 'Leave'} “${esc(name)}”?</h2>
+    <p class="muted">${del ? 'It’s deleted for everyone: times, photos, the lot. Can’t undo.' : 'It moves off your plans. Tap a time on it to rejoin.'}</p>
+    <button class="btn big danger-solid" data-yes>${del ? 'Yes, cancel it' : 'Leave plan'}</button>
     <button class="btn ghost" data-act="close">Keep it</button></div>`, (s, close) => {
     $('[data-yes]', s).onclick = async (ev) => {
       const b = ev.currentTarget; b.disabled = true;
       try {
         const id = planId; dirty = false; clearTimeout(saveTimer);
         await (del ? B.deletePlan(id) : B.leavePlan(id));
-        close(); go('/'); toast(del ? 'Plan deleted 🗑️' : 'Left the plan 👋');
+        close(); go('/'); toast(del ? `“${name}” cancelled 🗑️` : 'Left the plan 👋');
       } catch (er) { b.disabled = false; close(); toast(er?.message?.startsWith('Only') ? er.message : 'Didn’t work — try again'); console.error(er); }
     };
   });

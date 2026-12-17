@@ -132,7 +132,7 @@ input[type=date].in, input[type=time].in { min-width: 0; display: block; }
 body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px); }
 .ph { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; padding: calc(10px + var(--safe-t)) 14px 10px; background: rgba(0,0,0,.82); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
 .ph-t { flex: 1; display: flex; align-items: center; gap: 8px; overflow: hidden; }
-.ph-emo { font-size: 24px; }
+.ph-emo { font-size: 24px; flex: none; }
 .ph-name { font-family: var(--head); font-weight: 800; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.02em; }
 #main { padding: 6px 14px 0; display: flex; flex-direction: column; gap: 14px; }
 #pin { padding: 0 14px; }
@@ -330,6 +330,7 @@ body.has-dock .planapp { padding-bottom: calc(var(--tabh) + var(--safe-b) + 96px
 .rn summary { cursor: pointer; color: var(--mut); font-size: 15px; padding: 10px 0; text-align: center; list-style: none; }
 .rn summary::-webkit-details-marker { display: none; }
 .rn[open] summary { color: var(--ink); }
+.ph-del[hidden] { display: none; }
 .link.del-plan { color: #ff6b6b; font-size: 14px; margin-top: 18px; opacity: .85; }
 .btn.danger-solid { background: #ff4d4d; color: #fff; box-shadow: none; }
 .dock-row { display: flex; gap: 10px; align-items: stretch; }
