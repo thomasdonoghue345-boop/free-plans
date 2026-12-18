@@ -951,7 +951,7 @@ async function fillAlerts() {
   const st = await alertStatus();
   if (!$('#alerts')) return;
   if (ls.get('alertsX') || !['off', 'add-home', 'open-safari', 'open-browser'].includes(st)) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when it matters</b><small>When a plan’s locked, the night before, and if you forget to answer. Nothing else.</small></span>
+  box.innerHTML = `<div class="alert-card"><span class="ac-ic">🔔</span><span class="ac-m"><b>Get a ping when it matters</b><small>New plans, when one’s locked, the night before, and if you forget to answer. Nothing else.</small></span>
     ${st === 'off' ? '<button class="chip acc" data-act="alertsOn">Turn on</button>' : `<button class="chip acc" data-act="alertsHow" data-st="${st}">How?</button>`}
     <button class="ac-x" data-act="alertsX" aria-label="Hide">✕</button></div>`;
 }
@@ -979,7 +979,7 @@ function openAlertsHow(st) {
     denied: ['Open your phone’s <b>Settings</b>', 'Find FREE? (or your browser) → <b>Notifications</b> → allow', 'Come back and tap <b>Turn on</b>'],
   }[st] || ['This browser can’t do alerts — try Safari on iPhone or Chrome on Android'];
   openSheet(`<div class="center-s"><div class="join-emo">🔔</div><h2 class="sheet-h">Get alerts</h2>
-    <p class="muted">Only when a plan’s locked, the night before, and if you forget to answer.</p>
+    <p class="muted">Only for new plans, when one’s locked, the night before, and if you forget to answer.</p>
     <ol class="steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol><button class="btn big" data-act="close">Got it</button></div>`);
 }
 // Soonest first: a locked plan by its time, an open one by its first day (today at the earliest). Past: latest first.
@@ -1131,6 +1131,7 @@ function renderCreate(pre = {}) {
         pickCrew(crewId);
         const id = await B.createPlan({ name, emoji: st.emoji, accent: st.accent, start_date: st.start, end_date: st.end, slot_style: st.one ? 'hourly' : st.style, crew_id: crewId,
           ...(st.place ? { place: st.place } : {}), ...(st.repeat ? { repeat: st.repeat } : {}) });
+        B.ping?.(id, 'new');
         history.pushState({}, '', link(`/p/${id}`));
         await openPlan(id);
         openShare(true);
@@ -2328,7 +2329,8 @@ function boardRows({ plans, people }) {
       if (m?.declined) no++; else if (m?.done || p.creator === pp.id) yes++;
     }
     const made = plans.filter((p) => p.creator === pp.id).length;
-    return { ...pp, n, yes, no, ghost: n - yes - no, made, score: n ? (yes + 0.35 * no) / n : -1 };
+    // Ranked by answering: "can't make it" is still an answer. Only ignoring a plan counts against you.
+    return { ...pp, n, yes, no, ans: yes + no, ghost: n - yes - no, made, score: n ? (yes + no) / n : -1 };
   });
   const most = (k, min) => { const top = Math.max(0, ...rows.map((r) => r[k])); return top >= min ? top : Infinity; };
   const mp = most('made', 2);
@@ -2336,17 +2338,15 @@ function boardRows({ plans, people }) {
     r.badge = badgeOf(r);
     r.extra = [r.made === mp ? '🗓️ Planner' : ''].filter(Boolean);
   }
-  return rows.sort((a, b) => (b.n >= 2) - (a.n >= 2) || b.score - a.score || b.yes - a.yes || a.name.localeCompare(b.name));
+  return rows.sort((a, b) => (b.n >= 2) - (a.n >= 2) || b.score - a.score || a.ghost - b.ghost || b.yes - a.yes || a.name.localeCompare(b.name));
 }
 function badgeOf(r) {
   if (r.n < 2) return ['🐣', 'New'];
-  const y = r.yes / r.n, g = r.ghost / r.n, o = r.no / r.n;
-  if (y >= 0.9) return ['💯', 'Always in'];
+  const a = r.ans / r.n, g = r.ghost / r.n;
+  if (!r.ghost) return ['💯', 'Legend'];
+  if (a >= 0.75) return ['🫡', 'Solid'];
   if (g >= 0.5) return ['👻', 'Ghost'];
-  if (o >= 0.4) return ['🫠', 'Flaky'];
-  if (y >= 0.65) return ['🫡', 'Solid'];
-  if (g >= 0.25) return ['🐢', 'Slow'];
-  return ['🤷', 'Hit or miss'];
+  return ['🫠', 'Flaky'];
 }
 const medal = (i, r) => (r.n < 2 ? '·' : ['🥇', '🥈', '🥉'][i] || String(i + 1));
 async function openBoard() {
@@ -2356,10 +2356,10 @@ async function openBoard() {
   const crewName = CREW.name, ready = rows.some((r) => r.n >= 2);
   openSheet(`<div class="board-s"><div class="center-s"><div class="join-emo">🏆</div><h2 class="sheet-h">Flake board</h2><p class="muted small">👥 ${esc(crewName)} · who actually answers</p></div>
     <div class="bd-list">${rows.map((r, i) => `<div class="bd-row ${r.n < 2 ? 'new' : ''}" style="--i:${i}"><span class="bd-rk">${medal(i, r)}</span>${av({ user_id: r.id, name: r.name }, i, 'sm')}
-      <span class="bd-m"><b>${esc(r.name)}${r.id === ME.id ? ' <small>(you)</small>' : ''}</b><small>${r.n ? `✅ ${r.yes}/${r.n} in${r.no ? ` · ❌ ${r.no}` : ''}${r.ghost ? ` · 👻 ${r.ghost}` : ''}` : 'No plans yet'}${r.extra.length ? ` · ${r.extra.join(' · ')}` : ''}</small></span>
+      <span class="bd-m"><b>${esc(r.name)}${r.id === ME.id ? ' <small>(you)</small>' : ''}</b><small>${r.n ? `💬 ${r.ans}/${r.n} answered${r.ghost ? ` · 👻 ${r.ghost} ignored` : ''}` : 'No plans yet'}${r.extra.length ? ` · ${r.extra.join(' · ')}` : ''}</small></span>
       <span class="bd-badge"><i>${r.badge[0]}</i><small>${esc(r.badge[1])}</small></span></div>`).join('')}</div>
     ${ready ? '<button class="btn big" data-img>Share as image 📸</button>' : '<p class="muted small bd-note">Needs a couple of plans before it gets spicy 🌶️</p>'}
-    <p class="muted small bd-note">✅ in · ❌ can’t make it · 👻 never answered. Plans count once they’re a day old.</p></div>`, (s, close) => {
+    <p class="muted small bd-note">Saying you can’t make it still counts as answering 👍 Only 👻 ignoring a plan makes you flaky. Plans count once they’re a day old.</p></div>`, (s, close) => {
     $('[data-img]', s)?.addEventListener('click', async () => {
       close();
       const c = await makeBoardCard(rows, crewName);
@@ -2411,7 +2411,7 @@ async function makeBoardCard(rows, crewName) {
     x.textAlign = 'left'; x.fillStyle = '#fff'; x.font = '800 40px Unbounded, Arial Black, sans-serif';
     x.fillText(fitText(x, r.name.split(' ')[0], 330), 310, mid - 2);
     x.fillStyle = 'rgba(255,255,255,0.55)'; x.font = '600 26px Unbounded, Arial, sans-serif';
-    x.fillText(r.n ? `${r.yes}/${r.n} in${r.ghost ? ` · ${r.ghost} ghosted` : ''}` : 'new', 310, mid + 36);
+    x.fillText(r.n ? `${r.ans}/${r.n} answered${r.ghost ? ` · ${r.ghost} ignored` : ''}` : 'new', 310, mid + 36);
     x.textAlign = 'right'; x.fillStyle = ac; x.font = '800 30px Unbounded, Arial Black, sans-serif';
     x.fillText(r.badge[1].toUpperCase(), W - 210, mid + 11);
     x.textAlign = 'center'; x.font = `400 60px ${EMO}`; x.fillStyle = '#fff'; x.fillText(r.badge[0], W - 155, mid + 21);

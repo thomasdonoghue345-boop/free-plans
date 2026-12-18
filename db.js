@@ -214,7 +214,7 @@ async function supabaseBackend(cfg) {
       if (!r.ok) throw new Error(j.error || 'nudge-failed');
       return j;
     },
-    // After locking ('lock') or answering ('allin'): the server tells the others. Never throws.
+    // After making a plan ('new'), locking ('lock') or answering ('allin'): the server tells the others. Never throws.
     async ping(planId, kind) {
       try {
         const token = (await sb.auth.getSession()).data.session?.access_token;
@@ -546,6 +546,11 @@ function demoBackend() {
       if (!cur || !plan || !inCrew(plan.crew_id)) return {};
       const people = crewPeople(plan.crew_id), mem = (u) => db.members.find((m) => m.plan_id === planId && m.user_id === u);
       const firstName = (n) => String(n || 'Someone').trim().split(/\s+/)[0];
+      if (kind === 'new') {
+        if (plan.creator !== cur.id || plan.new_pinged || Date.now() - Date.parse(plan.created_at) > 3600e3) return { sent: 0 };
+        plan.new_pinged = now(); save();
+        return { sent: people.filter((p) => p.id !== cur.id && db.alerts?.[p.id]).length };
+      }
       if (kind === 'lock') {
         const at = plan.locked?.at;
         if (!at || plan.lock_pinged === String(at) || +at < Date.now()) return { sent: 0 };

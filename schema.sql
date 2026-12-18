@@ -751,3 +751,24 @@ begin
 end $$;
 revoke all on function public.owner_add_to_crew(uuid, text) from public, anon;
 grant execute on function public.owner_add_to_crew(uuid, text) to authenticated;
+
+-- New plan ping: right after someone makes a plan, their app asks for everyone else in the crew's phones.
+-- Only the plan's maker, only once, and only for a plan made in the last hour.
+alter table public.plans add column if not exists new_pinged timestamptz;
+create or replace function public.new_ping(plan text)
+returns table (plan_name text, plan_emoji text, by_name text, start_day text, end_day text, ep text, k256 text, kauth text)
+language plpgsql security definer set search_path = '' as $$
+declare p public.plans;
+begin
+  select * into p from public.plans pl where pl.id = plan for update;
+  if p.id is null or p.crew_id is null or not public.in_crew(p.crew_id) then raise exception 'not-in-crew'; end if;
+  if p.creator is distinct from auth.uid() or p.new_pinged is not null or p.created_at < now() - interval '1 hour' then return; end if;
+  update public.plans pl set new_pinged = now() where pl.id = plan;
+  return query
+  select p.name, p.emoji, (select pr.name from public.profiles pr where pr.id = auth.uid()), p.start_date::text, p.end_date::text,
+    s.endpoint, s.p256dh, s.auth
+  from public.crew_members cm join public.push_subs s on s.user_id = cm.user_id
+  where cm.crew_id = p.crew_id and cm.user_id <> auth.uid();
+end $$;
+revoke all on function public.new_ping(text) from public, anon;
+grant execute on function public.new_ping(text) to authenticated;
